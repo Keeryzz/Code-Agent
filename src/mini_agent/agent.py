@@ -9,40 +9,60 @@ SYSTEM_PROMPT = """
 """
 
 
-def run_agent(user_input: str) -> str:
-    """
-    Agent 的基础运行函数。
+class Agent:
 
-    参数：
-        user_input: 用户输入的问题
+    def __init__(self):
+        """
+        初始化 Agent，创建自己的消息历史。
+        """
 
-    返回：
-        Agent 最终生成的回答
-    """
+        self.messages = [
+            {
+                "role": "system",
+                "content": SYSTEM_PROMPT,
+            }
+        ]
 
-    # 1. 检查用户输入
-    if not isinstance(user_input, str):
-        raise TypeError("user_input 必须是字符串")
+    def chat(self, user_input: str) -> str:
+        """
+        处理用户输入，并保留多轮对话历史。
 
-    user_input = user_input.strip()
+        参数：
+            user_input: 用户输入的问题
 
-    if not user_input:
-        raise ValueError("用户输入不能为空")
+        返回：
+            str: 模型生成的回答
+        """
 
-    # 2. 组织对话消息
-    messages = [
-        {
-            "role": "system",
-            "content": SYSTEM_PROMPT,
-        },
-        {
+        # 1. 检查用户输入
+        if not isinstance(user_input, str):
+            raise TypeError("user_input 必须是字符串")
+
+        user_input = user_input.strip()
+
+        if not user_input:
+            raise ValueError("用户输入不能为空")
+
+        # 2. 将用户消息添加到历史记录
+        self.messages.append({
             "role": "user",
             "content": user_input,
-        },
-    ]
+        })
 
-    # 3. 调用 LLM，获取模型回答
-    response = call_llm(messages)
+        try:
+            # 3. 将完整消息历史发送给 LLM
+            response = call_llm(self.messages)
 
-    # 4. 返回结果
-    return response
+        except Exception:
+            # 如果模型调用失败，移除本次用户消息
+            self.messages.pop()
+            raise
+
+        # 4. 将模型回答保存到历史记录
+        self.messages.append({
+            "role": "assistant",
+            "content": response,
+        })
+
+        # 5. 返回模型回答
+        return response

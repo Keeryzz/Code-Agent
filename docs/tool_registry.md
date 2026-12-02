@@ -5,129 +5,103 @@
 
 ## 1. 文件作用
 
-ToolRegistry 是工具管理中心。
+ToolRegistry 统一管理所有工具。
 
-负责：
-- 注册 Python 工具函数
-- 向 LLM 提供工具定义
-- 根据模型返回的工具名称找到函数
-- 解析工具参数
-- 执行对应函数
+它连接 LLM 的工具调用请求与 Python 实际函数。
 
 ## 2. 核心数据结构
 
 ### _tools
 
-Python 工具函数映射表：
+保存工具名称和 Python 函数之间的映射。
 
-```python
-self._tools = {
-    "list_files": list_files,
-    "read_file": read_file,
-    "write_file": write_file,
-    "search_files": search_files,
-}
-```
+目前包括：
 
-Key 是工具名称，Value 是 Python 函数。
+- list_files
+- read_file
+- write_file
+- search_files
+- run_command
 
 ### _definitions
 
-提供给 LLM 的工具定义。
+保存提供给 LLM 的工具定义。
 
-包含：
-- 工具名称
+每个工具包含：
+
+- 名称
 - 功能描述
 - 参数名称
 - 参数类型
-- 必须提供的参数
-
-注意：工具定义不是 Python 函数，而是告诉模型如何请求这些函数的数据结构。
+- 必要参数
+- JSON Schema 约束
 
 ## 3. 核心函数
 
 ### get_definitions()
 
-返回所有工具定义。
-
-由 Agent 调用，再通过 llm.py 发送给模型。
+返回所有工具定义，供 LLM 了解可用能力。
 
 ### execute()
 
-根据模型返回的 tool_call 执行对应 Python 函数。
+执行模型请求的工具。
 
-执行流程：
+流程：
 
-1. 获取工具名称。
-2. 从 _tools 中查找函数。
-3. 解析 arguments JSON。
-4. 检查参数类型。
-5. 使用关键字参数解包调用函数。
-6. 返回执行结果。
+1. 提取函数名称。
+2. 在 _tools 中查找函数。
+3. 解析 arguments。
+4. 检查参数。
+5. 执行 Python 函数。
+6. 将结果转换为字符串返回。
 
-## 4. 重要代码解析
-
-### self._tools.get(tool_name)
-
-根据模型提供的工具名称找到对应函数。
-
-### json.loads()
-
-将模型生成的 JSON 字符串转换为 Python 字典。
-
-### tool_function(**arguments)
-
-将字典中的参数解包成函数的关键字参数。
-
-例如：
+## 4. run_command 的注册方式
 
 ```python
-arguments = {"path": "README.md"}
-
-tool_function(**arguments)
+self._tools = {
+    "run_command": run_command,
+}
 ```
 
-相当于：
+模型使用工具名称请求执行时，注册表就能定位对应函数。
 
-```python
-tool_function(path="README.md")
-```
+工具定义中使用 enum 限制允许的命令。
+
+但真正的命令验证仍然由 tools.py 完成。
 
 ## 5. 模块调用关系
 
 ```text
 Agent
   ↓
-ToolRegistry.get_definitions()
+ToolRegistry
   ↓
-LLM
-
-LLM 返回 tool_call
-  ↓
-ToolRegistry.execute()
-  ↓
-找到对应 Python 函数
+查找对应函数
   ↓
 tools.py
   ↓
-返回工具执行结果
+执行具体操作
+  ↓
+返回执行结果
 ```
 
 ## 6. 涉及的 Python 知识
 
 - 类和对象
-- 字典
+- 字典映射
 - dict.get()
 - JSON 解析
-- **kwargs 参数解包
-- 函数映射
+- **kwargs
+- 类型检查
 - 异常处理
 
-## 7. 当前支持的工具
+## 7. 当前局限性
 
-- list_files
-- read_file
-- write_file
-- search_files
+目前采用静态工具注册方式。
 
-后续可以继续扩展终端命令执行、代码测试等能力。
+后续可以扩展：
+
+- 动态注册工具
+- 工具权限等级
+- 用户审批
+- 工具执行日志

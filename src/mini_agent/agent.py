@@ -1,4 +1,5 @@
 
+
 from mini_agent.llm import call_llm
 from mini_agent.tool_registry import ToolRegistry
 
@@ -12,26 +13,41 @@ SYSTEM_PROMPT = """
    查看项目目录和文件结构。
 
 2. read_file：
-   读取项目中的文本文件，了解代码和文档内容。
+   读取项目中的文本文件。
 
 3. write_file：
    创建或修改项目文件。
    只有用户明确要求创建或修改文件时才能使用。
-   默认不能覆盖已有文件，除非用户明确要求修改或覆盖。
+   默认不允许覆盖已有文件。
 
 4. search_files：
    在项目文件中搜索关键词。
 
+5. run_command：
+   执行允许的开发检查命令。
+
+   目前只支持：
+   - python -m compileall -q src
+   - python -m unittest discover
+   - git status --short
+
+   用户要求检查代码语法、运行测试或查看 Git 状态时使用。
+
+   不要尝试执行其他命令。
+   不要假装运行了没有实际运行的命令。
+
 工作原则：
 
 - 需要了解项目结构时，使用 list_files。
-- 需要理解代码时，使用 read_file。
-- 需要查找函数或变量时，使用 search_files。
-- 修改代码前，优先使用 read_file 了解原有内容。
-- 只有用户明确要求修改文件时才调用 write_file。
-- 不要假装执行了没有实际执行的文件操作。
-- 必须根据工具实际返回的结果回答用户。
-- 不要尝试读取密钥、环境变量或敏感文件。
+- 需要阅读代码时，使用 read_file。
+- 需要搜索函数或变量时，使用 search_files。
+- 只有用户明确要求修改文件时才使用 write_file。
+- 修改代码前，优先读取原有文件。
+- 用户要求运行测试时，使用 run_command。
+- 根据实际命令输出判断是否成功。
+- 不要将命令执行失败描述为成功。
+- 不要访问密钥、环境变量或其他敏感文件。
+- 根据工具实际返回的结果回答用户。
 """
 
 
@@ -109,8 +125,8 @@ class Agent:
         """
         Agent 核心执行入口。
 
-        接收用户输入，调用 LLM，
-        根据模型结果执行工具，直到获得最终回答。
+        调用模型，根据模型的工具请求执行工具，
+        直到获得最终回答。
         """
 
         if not isinstance(user_input, str):
@@ -130,14 +146,12 @@ class Agent:
 
         try:
 
-            # Agent Loop
             for step in range(MAX_AGENT_STEPS):
 
                 print(f"\n[Agent] 第 {step + 1} 轮模型调用")
 
                 context_messages = self._build_context_messages()
 
-                # 向模型提供完整对话历史和工具定义
                 llm_result = call_llm(
                     context_messages,
                     tools=self.tool_registry.get_definitions(),
@@ -149,12 +163,10 @@ class Agent:
                 if not isinstance(assistant_message, dict):
                     raise RuntimeError("模型返回的消息格式不正确")
 
-                # 保存模型的完整消息
                 self.messages.append(assistant_message)
 
                 tool_calls = assistant_message.get("tool_calls") or []
 
-                # 模型请求调用工具
                 if tool_calls:
 
                     print(
@@ -170,19 +182,16 @@ class Agent:
                                 "模型返回的工具调用缺少有效 ID"
                             )
 
-                        # 通过注册表执行工具
                         result = self.tool_registry.execute(tool_call)
 
                         print("[Agent] 工具执行完成")
 
-                        # 将工具执行结果反馈给 LLM
                         self.messages.append({
                             "role": "tool",
                             "tool_call_id": tool_call_id,
                             "content": result,
                         })
 
-                    # 让模型根据工具结果继续处理
                     continue
 
                 if finish_reason == "tool_calls":
@@ -211,8 +220,5 @@ class Agent:
             )
 
         except Exception:
-
-            # 当前任务失败时，回滚本次产生的消息
             del self.messages[original_history_length:]
-
             raise

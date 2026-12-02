@@ -1,5 +1,7 @@
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 
@@ -17,7 +19,6 @@ IGNORED_NAMES = {
     ".ssh",
 }
 
-# 常见私钥文件名称
 SENSITIVE_FILENAMES = {
     "id_rsa",
     "id_ed25519",
@@ -26,7 +27,6 @@ SENSITIVE_FILENAMES = {
     "id_dsa",
 }
 
-# 敏感文件后缀
 SENSITIVE_SUFFIXES = {
     ".pem",
     ".key",
@@ -41,6 +41,10 @@ MAX_WRITE_CHARS = 50_000
 MAX_SEARCH_FILE_BYTES = 1_000_000
 MAX_SEARCH_RESULTS = 50
 
+# 命令输出限制
+MAX_COMMAND_OUTPUT_CHARS = 12_000
+COMMAND_TIMEOUT = 30
+
 
 def _is_ignored_name(name: str) -> bool:
     """
@@ -50,7 +54,6 @@ def _is_ignored_name(name: str) -> bool:
     if name in IGNORED_NAMES:
         return True
 
-    # 禁止访问真实环境配置，但允许安全的示例文件
     if name == ".env":
         return True
 
@@ -68,7 +71,7 @@ def _is_ignored_name(name: str) -> bool:
 
 def _resolve_workspace_path(path: str) -> Path:
     """
-    将用户提供的相对路径解析为项目内的绝对路径。
+    将相对路径解析成项目内的绝对路径。
 
     防止通过 ../ 或符号链接访问项目之外的位置。
     """
@@ -81,13 +84,11 @@ def _resolve_workspace_path(path: str) -> Path:
     if requested_path.is_absolute():
         raise ValueError("请使用相对于项目根目录的路径")
 
-    # 禁止路径中出现敏感文件或目录
     if any(_is_ignored_name(part) for part in requested_path.parts):
         raise PermissionError("不允许访问该文件或目录")
 
     target_path = (WORKSPACE_ROOT / requested_path).resolve()
 
-    # 检查解析后的路径是否仍然位于项目根目录内
     try:
         relative_path = target_path.relative_to(WORKSPACE_ROOT)
     except ValueError:
@@ -121,7 +122,6 @@ def list_files(path: str = ".") -> str:
         if _is_ignored_name(item.name):
             continue
 
-        # 检查符号链接是否指向工作区之外
         try:
             _resolve_workspace_path(
                 str(item.relative_to(WORKSPACE_ROOT))
@@ -155,13 +155,7 @@ def list_files(path: str = ".") -> str:
 
 def read_file(path: str) -> str:
     """
-    读取项目中的文本文件。
-
-    参数：
-        path: 相对于项目根目录的文件路径
-
-    返回：
-        文件文本内容
+    读取项目中的 UTF-8 文本文件。
     """
 
     target_path = _resolve_workspace_path(path)
@@ -172,16 +166,16 @@ def read_file(path: str) -> str:
     if not target_path.is_file():
         raise ValueError(f"目标不是文件：{path}")
 
-    # 限制读取文件大小
     if target_path.stat().st_size > MAX_READ_BYTES:
         raise ValueError("文件太大，暂不支持读取")
 
     try:
         content = target_path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
-        raise ValueError("当前只支持读取 UTF-8 文本文件") from exc
+        raise ValueError(
+            "当前只支持读取 UTF-8 文本文件"
+        ) from exc
 
-    # 限制返回给模型的文本长度
     if len(content) > MAX_READ_CHARS:
         content = (
             content[:MAX_READ_CHARS]
@@ -213,7 +207,6 @@ def write_file(
 
     target_path = _resolve_workspace_path(path)
 
-    # 暂时要求父目录已经存在
     if not target_path.parent.is_dir():
         raise FileNotFoundError(
             f"目标目录不存在：{target_path.parent}"
@@ -244,13 +237,6 @@ def search_files(
 ) -> str:
     """
     在项目文本文件中搜索指定内容。
-
-    参数：
-        query: 搜索关键词
-        path: 搜索起始目录
-
-    返回：
-        文件路径、行号和匹配内容
     """
 
     if not isinstance(query, str) or not query.strip():
@@ -262,13 +248,10 @@ def search_files(
         raise NotADirectoryError(f"目标不是目录：{path}")
 
     query = query.casefold()
-
     results = []
 
-    # os.walk 可以在遍历过程中排除不需要搜索的目录
     for current_root, dirs, files in os.walk(target_path):
 
-        # 过滤敏感目录，避免遍历虚拟环境和密钥目录
         dirs[:] = sorted(
             [
                 name for name in dirs
@@ -319,7 +302,6 @@ def search_files(
                 ValueError,
                 PermissionError,
             ):
-                # 无法读取的文件跳过，不影响其他文件
                 continue
 
             if len(results) >= MAX_SEARCH_RESULTS:
@@ -337,3 +319,104 @@ def search_files(
         output += "\n[结果达到上限，更多内容已省略]"
 
     return output
+
+
+def run_command(command: str) -> str:
+    """
+    执行白名单中的开发检查命令。
+
+    暂时不支持任意 Shell 命令。
+
+    参数：
+        command: 允许执行的命令字符串。
+
+    返回：
+        命令、退出码、标准输出和错误输出。
+    """
+
+    if not isinstance(command, str):
+        raise TypeError("command 必须是字符串")
+
+    command = command.strip()
+
+    # 使用固定命令映射，禁止模型自行拼接任意命令
+    allowed_commands = {
+        "python -m compileall -q src": [
+            sys.executable,
+            "-m",
+            "compileall",
+            "-q",
+            "src",
+        ],
+
+        "python -m unittest discover": [
+            sys.executable,
+            "-m",
+            "unittest",
+            "discover",
+        ],
+
+        "git status --short": [
+            "git",
+            "status",
+            "--short",
+        ],
+    }
+
+    command_args = allowed_commands.get(command)
+
+    if command_args is None:
+        raise PermissionError(
+            "该命令不在允许列表中。"
+            "当前只支持："
+            + "；".join(allowed_commands.keys())
+        )
+
+    try:
+        result = subprocess.run(
+            command_args,
+            cwd=WORKSPACE_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=COMMAND_TIMEOUT,
+            shell=False,
+            check=False,
+        )
+
+    except subprocess.TimeoutExpired:
+        return (
+            f"命令执行超时：{command}\n"
+            f"最大执行时间：{COMMAND_TIMEOUT} 秒"
+        )
+
+    except FileNotFoundError as exc:
+        return f"命令执行失败，找不到可执行程序：{exc}"
+
+    stdout = result.stdout or ""
+    stderr = result.stderr or ""
+
+    # 控制返回给 LLM 的输出长度
+    if len(stdout) > MAX_COMMAND_OUTPUT_CHARS:
+        stdout = (
+            stdout[:MAX_COMMAND_OUTPUT_CHARS]
+            + "\n[标准输出过长，已截断]"
+        )
+
+    if len(stderr) > MAX_COMMAND_OUTPUT_CHARS:
+        stderr = (
+            stderr[:MAX_COMMAND_OUTPUT_CHARS]
+            + "\n[错误输出过长，已截断]"
+        )
+
+    status = (
+        "成功" if result.returncode == 0
+        else "失败"
+    )
+
+    return (
+        f"命令：{command}\n"
+        f"执行状态：{status}\n"
+        f"退出码：{result.returncode}\n\n"
+        f"标准输出：\n{stdout or '（无输出）'}\n\n"
+        f"错误输出：\n{stderr or '（无输出）'}"
+    )

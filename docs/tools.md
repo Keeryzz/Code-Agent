@@ -7,158 +7,136 @@
 
 tools.py 存放 Code Agent 可以实际执行的 Python 工具函数。
 
-LLM 只负责生成工具调用请求，真正的文件操作由 Python 完成。
-
-目前包含四个工具：
+目前支持：
 
 | 工具 | 作用 |
 |---|---|
-| list_files | 查看目录 |
+| list_files | 查看项目目录 |
 | read_file | 读取文本文件 |
 | write_file | 创建或修改文件 |
 | search_files | 搜索文件内容 |
+| run_command | 执行允许的开发检查命令 |
 
-## 2. 核心路径管理
-
-### WORKSPACE_ROOT
-
-使用：
-
-```python
-Path(__file__).resolve().parents[2]
-```
-
-获取 Code Agent 项目根目录。
-
-所有文件工具都以这个目录作为访问边界。
+## 2. 文件操作工具
 
 ### _resolve_workspace_path()
 
-将相对路径转换成绝对路径，并检查目标是否位于项目根目录内部。
+负责将相对路径转换成项目内部绝对路径，并进行路径安全检查。
 
-主要使用：
+### list_files()
 
-- Path.resolve()
-- relative_to()
+列出指定目录中的文件和文件夹。
 
-防止通过路径穿越或符号链接访问工作目录之外的位置。
+### read_file()
 
-### _is_ignored_name()
+读取 UTF-8 文本文件。
 
-检查文件名是否属于敏感文件或禁止访问的目录。
+### write_file()
 
-例如：
-- .git
-- .venv
-- .env
-- SSH 私钥
-- 部分密钥文件后缀
+创建或修改文件，默认不覆盖已有文件。
 
-## 3. list_files()
+### search_files()
 
-作用：列出目录下的文件和文件夹。
+使用 os.walk() 递归搜索文本文件。
 
-核心知识：
-- Path.iterdir()
-- sorted()
-- is_dir()
+## 3. 命令执行工具：run_command()
 
-最多返回 100 个项目。
+函数定义：
 
-## 4. read_file()
-
-作用：读取 UTF-8 文本文件。
+```python
+def run_command(command: str) -> str:
+```
 
 输入：
-- path：相对路径。
+- command：需要执行的白名单命令。
 
-核心代码：
+输出：
+- 命令名称
+- 执行状态
+- 退出码
+- 标准输出 stdout
+- 标准错误 stderr
 
-```python
-content = target_path.read_text(encoding="utf-8")
+## 4. 核心代码解析
+
+### subprocess.run()
+
+使用 Python 创建子进程并执行外部程序。
+
+### sys.executable
+
+获取当前 Python 解释器路径。
+
+这样可以确保命令使用当前虚拟环境中的 Python。
+
+### cwd
+
+指定命令执行目录，本项目固定为工作区根目录。
+
+### capture_output
+
+捕获标准输出和标准错误。
+
+### timeout
+
+限制最长运行时间，防止进程无限运行。
+
+### shell=False
+
+不通过 Shell 解析模型提供的字符串，降低 Shell 命令注入风险。
+
+### returncode
+
+表示命令退出状态，通常 0 表示成功。
+
+## 5. 命令白名单
+
+当前只允许：
+
+```text
+python -m compileall -q src
+python -m unittest discover
+git status --short
 ```
 
-通过 pathlib 读取文本内容。
+拒绝其他命令。
 
-限制：
-- 最大读取文件大小 1 MB。
-- 最多返回 20000 个字符。
-- 不允许读取敏感文件。
+这是第一版受限执行机制，并不是完整的操作系统沙箱。
 
-## 5. write_file()
+## 6. 执行流程
 
-作用：创建或修改文本文件。
-
-输入：
-- path：目标文件路径。
-- content：写入内容。
-- overwrite：是否允许覆盖已有文件。
-
-核心代码：
-
-```python
-target_path.write_text(
-    content,
-    encoding="utf-8",
-)
+```text
+模型请求 run_command
+       ↓
+检查命令是否在白名单中
+       ↓
+subprocess.run()
+       ↓
+获取执行结果
+       ↓
+整理 stdout、stderr、returncode
+       ↓
+返回 Tool Registry
 ```
-
-默认不覆盖已有文件。
-
-只有明确设置 overwrite=True 才能覆盖。
-
-最大写入内容为 50000 个字符。
-
-## 6. search_files()
-
-作用：递归搜索项目中的文本文件。
-
-输入：
-- query：搜索关键词。
-- path：搜索起始目录。
-
-核心代码：
-
-```python
-os.walk(target_path)
-```
-
-递归遍历目录。
-
-通过：
-
-```python
-dirs[:] = [...]
-```
-
-可以在遍历过程中排除不需要访问的目录。
-
-返回：
-- 文件路径
-- 行号
-- 匹配内容
-
-最多返回 50 条结果。
-
-单个文件最大搜索大小为 1 MB。
 
 ## 7. 涉及的 Python 知识
 
-- pathlib.Path
-- Path.resolve()
-- relative_to()
-- read_text()
-- write_text()
-- os.walk()
-- 文件读写
-- 列表推导式
-- 字符串处理
+- subprocess
+- sys.executable
+- Path
+- 子进程
+- 标准输出和标准错误
+- 退出码
+- 超时控制
+- 字典映射
 - 异常处理
 
-## 8. 安全设计
+## 8. 安全限制
 
-工具只允许访问项目工作目录。
+- 只执行固定白名单命令。
+- 不开放任意 Shell。
+- 固定工作目录。
+- 设置命令超时时间。
+- 限制输出长度。
 
-同时限制文件大小、搜索结果数量，并排除敏感文件和目录。
-
-需要注意：这些限制是基础防护，不等于完整的沙箱隔离机制。
+注意：unittest 会执行项目测试代码，因此白名单并不等于完整沙箱。

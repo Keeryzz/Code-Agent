@@ -5,17 +5,23 @@
 
 ## 1. 文件作用
 
-ToolRegistry 统一管理所有工具。
+ToolRegistry 是 Agent 的工具管理中心。
 
-它连接 LLM 的工具调用请求与 Python 实际函数。
+负责：
+- 注册工具函数
+- 提供工具定义
+- 解析模型工具调用请求
+- 找到对应 Python 函数
+- 执行工具
+- 控制敏感操作权限
 
 ## 2. 核心数据结构
 
 ### _tools
 
-保存工具名称和 Python 函数之间的映射。
+保存工具名称与 Python 函数之间的映射。
 
-目前包括：
+目前支持：
 
 - list_files
 - read_file
@@ -25,83 +31,89 @@ ToolRegistry 统一管理所有工具。
 
 ### _definitions
 
-保存提供给 LLM 的工具定义。
+向 LLM 提供工具名称、用途和参数定义。
 
-每个工具包含：
+## 3. 核心函数：execute()
 
-- 名称
-- 功能描述
-- 参数名称
-- 参数类型
-- 必要参数
-- JSON Schema 约束
-
-## 3. 核心函数
-
-### get_definitions()
-
-返回所有工具定义，供 LLM 了解可用能力。
-
-### execute()
-
-执行模型请求的工具。
-
-流程：
-
-1. 提取函数名称。
-2. 在 _tools 中查找函数。
-3. 解析 arguments。
-4. 检查参数。
-5. 执行 Python 函数。
-6. 将结果转换为字符串返回。
-
-## 4. run_command 的注册方式
+函数定义：
 
 ```python
-self._tools = {
-    "run_command": run_command,
-}
+def execute(
+    self,
+    tool_call: dict,
+    allow_file_writes: bool = False,
+) -> str:
 ```
 
-模型使用工具名称请求执行时，注册表就能定位对应函数。
+参数：
 
-工具定义中使用 enum 限制允许的命令。
+- tool_call：模型生成的工具调用请求
+- allow_file_writes：本次任务是否允许写入文件
 
-但真正的命令验证仍然由 tools.py 完成。
+执行流程：
 
-## 5. 模块调用关系
+1. 检查工具调用结构。
+2. 提取工具名称。
+3. 找到对应 Python 函数。
+4. 检查文件写入权限。
+5. 解析 JSON 参数。
+6. 调用 Python 函数。
+7. 返回执行结果。
+
+## 4. 文件写入授权机制
+
+当模型请求 write_file 时：
+
+```python
+if tool_name == "write_file" and not allow_file_writes:
+    return "文件修改未获得用户授权"
+```
+
+如果没有授权，工具不会执行。
+
+即使模型生成了 write_file 调用请求，也无法绕过 Python 代码中的权限检查。
+
+## 5. 为什么需要双重检查？
+
+Agent 的系统提示词负责告诉模型什么操作是允许的。
+
+ToolRegistry 的权限检查负责真正限制 Python 操作。
+
+前者是行为指导，后者是实际执行限制。
+
+不能把安全性完全建立在 LLM 遵守提示词的基础上。
+
+## 6. 模块调用关系
 
 ```text
-Agent
-  ↓
-ToolRegistry
-  ↓
-查找对应函数
-  ↓
-tools.py
-  ↓
-执行具体操作
-  ↓
+Agent.chat()
+     ↓
+ToolRegistry.execute()
+     ↓
+检查工具名称
+     ↓
+检查文件写入权限
+     ↓
+解析参数
+     ↓
+调用 tools.py
+     ↓
 返回执行结果
 ```
 
-## 6. 涉及的 Python 知识
+## 7. 涉及的 Python 知识
 
 - 类和对象
+- 布尔值
+- 函数参数
 - 字典映射
-- dict.get()
 - JSON 解析
-- **kwargs
-- 类型检查
+- 函数调用
+- 条件判断
 - 异常处理
 
-## 7. 当前局限性
+## 8. 当前局限性
 
-目前采用静态工具注册方式。
+目前采用任务级文件写入授权。
 
-后续可以扩展：
-
-- 动态注册工具
-- 工具权限等级
-- 用户审批
-- 工具执行日志
+即一次 chat() 调用中允许写入相关文件，但还没有实现精确到单个文件的审批、自动备份及回滚。

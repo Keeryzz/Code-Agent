@@ -1,5 +1,4 @@
 
-
 from mini_agent.llm import call_llm
 from mini_agent.tool_registry import ToolRegistry
 
@@ -7,47 +6,44 @@ from mini_agent.tool_registry import ToolRegistry
 SYSTEM_PROMPT = """
 你是一个专业、严谨的 Code Agent。
 
-你可以使用以下工具操作当前项目：
+你拥有以下工具：
 
-1. list_files：
-   查看项目目录和文件结构。
+1. list_files：查看项目目录。
+2. read_file：读取项目文件。
+3. write_file：创建或修改项目文件。
+4. search_files：搜索项目内容。
+5. run_command：执行允许的开发检查命令。
 
-2. read_file：
-   读取项目中的文本文件。
+你的代码分析与修复工作流程：
 
-3. write_file：
-   创建或修改项目文件。
-   只有用户明确要求创建或修改文件时才能使用。
-   默认不允许覆盖已有文件。
+第一步：了解代码。
+需要分析某个文件时，优先使用 read_file。
 
-4. search_files：
-   在项目文件中搜索关键词。
+第二步：检查问题。
+根据用户要求使用 run_command 运行语法检查或测试。
 
-5. run_command：
-   执行允许的开发检查命令。
+第三步：分析错误。
+根据真实执行结果和代码内容，解释错误原因，
+提出具体的修改方案。
 
-   目前只支持：
-   - python -m compileall -q src
-   - python -m unittest discover
-   - git status --short
+第四步：修改代码。
+只有当前请求明确获得文件写入授权时，
+才能使用 write_file。
+没有授权时，只能分析和提出方案。
 
-   用户要求检查代码语法、运行测试或查看 Git 状态时使用。
-
-   不要尝试执行其他命令。
-   不要假装运行了没有实际运行的命令。
+第五步：验证修改。
+修改完成后，根据需要再次运行检查命令，
+并根据真实执行结果判断是否修复成功。
 
 工作原则：
 
-- 需要了解项目结构时，使用 list_files。
-- 需要阅读代码时，使用 read_file。
-- 需要搜索函数或变量时，使用 search_files。
-- 只有用户明确要求修改文件时才使用 write_file。
-- 修改代码前，优先读取原有文件。
-- 用户要求运行测试时，使用 run_command。
-- 根据实际命令输出判断是否成功。
-- 不要将命令执行失败描述为成功。
+- 不要假装执行了没有执行的操作。
+- 不要把推测描述成已经验证的事实。
+- 修改代码之前，先了解原有代码。
+- 尽量保留原有结构，避免无关重构。
+- 只修改与当前任务直接相关的文件。
 - 不要访问密钥、环境变量或其他敏感文件。
-- 根据工具实际返回的结果回答用户。
+- 必须根据工具实际返回的结果回答用户。
 """
 
 
@@ -99,16 +95,45 @@ class Agent:
             for message in turn
         ]
 
-    def _build_context_messages(self) -> list[dict]:
+    def _build_context_messages(
+        self,
+        allow_file_writes: bool = False,
+    ) -> list[dict]:
         """
-        构造发送给 LLM 的消息历史。
+        构造本次发送给 LLM 的消息。
+
+        根据当前任务的授权情况，
+        临时添加文件写入权限说明。
         """
 
         system_message = self.messages[0]
 
         recent_messages = self._get_recent_turn_messages()
 
-        return [system_message, *recent_messages]
+        # 复制系统消息，避免修改长期保存的原始提示词
+        system_message = dict(system_message)
+
+        if allow_file_writes:
+            permission_note = """
+当前请求已经获得用户的文件写入授权。
+可以根据用户明确提出的任务使用 write_file。
+只修改与当前任务直接相关的文件。
+"""
+
+        else:
+            permission_note = """
+当前请求没有获得文件写入授权。
+可以读取、分析、搜索和检查代码，
+也可以向用户提出具体修改方案。
+禁止调用 write_file 修改任何文件。
+"""
+
+        system_message["content"] += "\n\n" + permission_note
+
+        return [
+            system_message,
+            *recent_messages,
+        ]
 
     def _trim_history(self) -> None:
         """
@@ -119,16 +144,28 @@ class Agent:
 
         recent_messages = self._get_recent_turn_messages()
 
-        self.messages = [system_message, *recent_messages]
+        self.messages = [
+            system_message,
+            *recent_messages,
+        ]
 
-    def chat(self, user_input: str) -> str:
+    def chat(
+        self,
+        user_input: str,
+        allow_file_writes: bool = False,
+    ) -> str:
         """
         Agent 核心执行入口。
 
-        调用模型，根据模型的工具请求执行工具，
-        直到获得最终回答。
+        参数：
+            user_input: 用户输入
+            allow_file_writes: 当前任务是否获得文件写入授权
+
+        返回：
+            模型生成的最终回答
         """
 
+        # 1. 检查用户输入
         if not isinstance(user_input, str):
             raise TypeError("user_input 必须是字符串")
 
@@ -137,8 +174,15 @@ class Agent:
         if not user_input:
             raise ValueError("用户输入不能为空")
 
+        if not isinstance(allow_file_writes, bool):
+            raise TypeError(
+                "allow_file_writes 必须是布尔值"
+            )
+
+        # 保存当前任务开始前的消息长度
         original_history_length = len(self.messages)
 
+        # 2. 保存用户消息
         self.messages.append({
             "role": "user",
             "content": user_input,
@@ -146,31 +190,44 @@ class Agent:
 
         try:
 
+            # 3. Agent Loop
             for step in range(MAX_AGENT_STEPS):
 
-                print(f"\n[Agent] 第 {step + 1} 轮模型调用")
+                print(
+                    f"\n[Agent] 第 {step + 1} 轮模型调用"
+                )
 
-                context_messages = self._build_context_messages()
+                # 4. 构造当前上下文和权限说明
+                context_messages = self._build_context_messages(
+                    allow_file_writes=allow_file_writes
+                )
 
+                # 5. 调用 LLM
                 llm_result = call_llm(
                     context_messages,
                     tools=self.tool_registry.get_definitions(),
                 )
 
                 assistant_message = llm_result["message"]
+
                 finish_reason = llm_result.get("finish_reason")
 
                 if not isinstance(assistant_message, dict):
-                    raise RuntimeError("模型返回的消息格式不正确")
+                    raise RuntimeError(
+                        "模型返回的消息格式不正确"
+                    )
 
+                # 6. 保存模型消息
                 self.messages.append(assistant_message)
 
                 tool_calls = assistant_message.get("tool_calls") or []
 
+                # 7. 处理工具调用
                 if tool_calls:
 
                     print(
-                        f"[Agent] 模型请求调用 {len(tool_calls)} 个工具"
+                        f"[Agent] 模型请求调用 "
+                        f"{len(tool_calls)} 个工具"
                     )
 
                     for tool_call in tool_calls:
@@ -182,10 +239,15 @@ class Agent:
                                 "模型返回的工具调用缺少有效 ID"
                             )
 
-                        result = self.tool_registry.execute(tool_call)
+                        # 8. 执行工具，并传递写入授权状态
+                        result = self.tool_registry.execute(
+                            tool_call,
+                            allow_file_writes=allow_file_writes,
+                        )
 
-                        print("[Agent] 工具执行完成")
+                        print("[Agent] 工具处理完成")
 
+                        # 9. 将结果返回给模型
                         self.messages.append({
                             "role": "tool",
                             "tool_call_id": tool_call_id,
@@ -211,6 +273,7 @@ class Agent:
                         "模型没有返回有效的文本回答"
                     )
 
+                # 10. 清理历史并返回最终回答
                 self._trim_history()
 
                 return response
@@ -220,5 +283,8 @@ class Agent:
             )
 
         except Exception:
+
+            # 回滚本次任务产生的消息历史
             del self.messages[original_history_length:]
+
             raise

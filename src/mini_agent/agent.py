@@ -1,22 +1,31 @@
 
 from mini_agent.llm import call_llm
+from mini_agent.tool_registry import ToolRegistry
 
 
-# Agent 的系统提示词
 SYSTEM_PROMPT = """
-你是一个专业、严谨的 AI 助手。
-请根据用户的问题提供清晰、准确的回答。
+你是一个专业、严谨的 Code Agent。
+
+你可以使用提供的工具来了解当前项目。
+
+当需要查看项目目录时，使用 list_files 工具。
+不要假装执行了没有实际执行的操作。
+
+根据工具返回的真实结果回答用户。
 """
 
-# 最多保留的完整对话轮数
+# 最多保留的完整用户对话轮数
 MAX_HISTORY_TURNS = 10
+
+# 单次用户任务最多进行的模型调用轮数
+MAX_AGENT_STEPS = 5
 
 
 class Agent:
 
     def __init__(self):
         """
-        初始化 Agent，创建自己的消息历史。
+        初始化 Agent。
         """
 
         self.messages = [
@@ -26,41 +35,72 @@ class Agent:
             }
         ]
 
-    def _build_context_messages(self) -> list[dict[str, str]]:
-        """
-        构造本次发送给 LLM 的消息列表。
+        self.tool_registry = ToolRegistry()
 
-        保留 system 消息和最近的对话历史。
+    def _get_recent_turn_messages(self) -> list[dict]:
+        """
+        按完整用户对话轮次保留历史。
+
+        一个用户轮次可能包含：
+        user -> assistant(tool_calls) -> tool -> assistant
+        """
+
+        turns = []
+        current_turn = []
+
+        for message in self.messages[1:]:
+
+            if message.get("role") == "user":
+
+                if current_turn:
+                    turns.append(current_turn)
+
+                current_turn = [message]
+
+            elif current_turn:
+                current_turn.append(message)
+
+        if current_turn:
+            turns.append(current_turn)
+
+        recent_turns = turns[-MAX_HISTORY_TURNS:]
+
+        return [
+            message
+            for turn in recent_turns
+            for message in turn
+        ]
+
+    def _build_context_messages(self) -> list[dict]:
+        """
+        构造本次发送给 LLM 的消息历史。
         """
 
         system_message = self.messages[0]
-        conversation_messages = self.messages[1:]
 
-        # 当前 user 消息也要保留，因此最多取 2*N-1 条
-        max_context_messages = MAX_HISTORY_TURNS * 2 - 1
-
-        recent_messages = conversation_messages[-max_context_messages:]
+        recent_messages = self._get_recent_turn_messages()
 
         return [system_message, *recent_messages]
 
     def _trim_history(self) -> None:
         """
-        将 Agent 自身保存的历史限制在最近 N 轮。
+        清理过早的对话历史。
+
+        保证一个完整的工具调用过程不会被截断。
         """
 
         system_message = self.messages[0]
-        conversation_messages = self.messages[1:]
 
-        max_history_messages = MAX_HISTORY_TURNS * 2
-
-        recent_messages = conversation_messages[-max_history_messages:]
+        recent_messages = self._get_recent_turn_messages()
 
         self.messages = [system_message, *recent_messages]
 
     def chat(self, user_input: str) -> str:
         """
-        处理用户输入，保留多轮对话历史，
-        并控制上下文长度。
+        Agent 的核心执行入口。
+
+        接收用户输入，调用 LLM，
+        根据模型结果执行工具，直到获得最终回答。
         """
 
         # 1. 检查用户输入
@@ -72,6 +112,9 @@ class Agent:
         if not user_input:
             raise ValueError("用户输入不能为空")
 
+        # 记录本次对话开始前的历史长度
+        original_history_length = len(self.messages)
+
         # 2. 保存用户消息
         self.messages.append({
             "role": "user",
@@ -79,24 +122,86 @@ class Agent:
         })
 
         try:
-            # 3. 构造本次请求的上下文
-            context_messages = self._build_context_messages()
 
-            # 4. 调用 LLM
-            response = call_llm(context_messages)
+            # 3. 开始 Agent Loop
+            for step in range(MAX_AGENT_STEPS):
+
+                print(f"\n[Agent] 第 {step + 1} 轮模型调用")
+
+                context_messages = self._build_context_messages()
+
+                # 4. 调用模型，并提供可用工具
+                llm_result = call_llm(
+                    context_messages,
+                    tools=self.tool_registry.get_definitions(),
+                )
+
+                assistant_message = llm_result["message"]
+                finish_reason = llm_result.get("finish_reason")
+
+                if not isinstance(assistant_message, dict):
+                    raise RuntimeError("模型返回的消息格式不正确")
+
+                # 5. 保存模型消息
+                self.messages.append(assistant_message)
+
+                tool_calls = assistant_message.get("tool_calls") or []
+
+                # 6. 判断模型是否请求调用工具
+                if tool_calls:
+
+                    print(f"[Agent] 模型请求调用 {len(tool_calls)} 个工具")
+
+                    for tool_call in tool_calls:
+
+                        tool_call_id = tool_call.get("id")
+
+                        if not isinstance(tool_call_id, str) or not tool_call_id:
+                            raise RuntimeError("模型返回的工具调用缺少有效 ID")
+
+                        # 7. 执行工具
+                        result = self.tool_registry.execute(tool_call)
+
+                        print("[Agent] 工具执行完成")
+
+                        # 8. 将工具结果添加到消息历史
+                        self.messages.append({
+                            "role": "tool",
+                            "tool_call_id": tool_call_id,
+                            "content": result,
+                        })
+
+                    # 工具执行完成，重新调用模型
+                    continue
+
+                if finish_reason == "tool_calls":
+                    raise RuntimeError("模型标记了工具调用，但没有返回工具列表")
+
+                # 9. 模型没有请求工具，检查是否正常完成
+                if finish_reason != "stop":
+                    raise RuntimeError(
+                        f"模型没有正常完成回答，finish_reason={finish_reason}"
+                    )
+
+                response = assistant_message.get("content")
+
+                if not isinstance(response, str):
+                    raise RuntimeError("模型没有返回有效的文本回答")
+
+                # 10. 清理历史
+                self._trim_history()
+
+                # 返回最终回答
+                return response
+
+            # 超过最大调用轮数
+            raise RuntimeError(
+                f"Agent 超过最大循环次数：{MAX_AGENT_STEPS}"
+            )
 
         except Exception:
-            # 请求失败时，移除本次未完成的用户消息
-            self.messages.pop()
+
+            # 本次任务失败时，回滚本次产生的全部消息
+            del self.messages[original_history_length:]
+
             raise
-
-        # 5. 保存模型回答
-        self.messages.append({
-            "role": "assistant",
-            "content": response,
-        })
-
-        # 6. 清理过早的历史消息
-        self._trim_history()
-
-        return response

@@ -1,5 +1,6 @@
 
 import os
+from typing import Any
 
 import httpx
 from dotenv import load_dotenv
@@ -16,15 +17,19 @@ BASE_URL = os.getenv(
 MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
 
 
-def call_llm(messages: list[dict[str, str]]) -> str:
+def call_llm(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """
-    调用大语言模型，并返回模型生成的文本。
+    调用大语言模型。
 
     参数：
-        messages: 对话消息列表
+        messages: 对话历史
+        tools: 提供给模型使用的工具定义
 
     返回：
-        模型生成的文本内容
+        包含 message 和 finish_reason 的结构化响应
     """
 
     if not messages:
@@ -33,13 +38,11 @@ def call_llm(messages: list[dict[str, str]]) -> str:
     if not API_KEY:
         raise RuntimeError("请在 .env 中配置 DEEPSEEK_API_KEY")
 
-    # 1. 设置 HTTP 请求头
     headers = {
         "Authorization": f"Bearer {API_KEY}",
         "Content-Type": "application/json",
     }
 
-    # 2. 组织发送给模型的数据
     payload = {
         "model": MODEL,
         "messages": messages,
@@ -47,7 +50,11 @@ def call_llm(messages: list[dict[str, str]]) -> str:
         "thinking": {"type": "disabled"},
     }
 
-    # 3. 发送 HTTP POST 请求
+    # 有工具时，将工具定义发送给模型
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+
     try:
         response = httpx.post(
             f"{BASE_URL}/chat/completions",
@@ -56,7 +63,6 @@ def call_llm(messages: list[dict[str, str]]) -> str:
             timeout=60.0,
         )
 
-        # 检查 HTTP 请求是否成功
         response.raise_for_status()
 
     except httpx.HTTPStatusError as exc:
@@ -70,18 +76,36 @@ def call_llm(messages: list[dict[str, str]]) -> str:
             f"无法连接 LLM API：{exc}"
         ) from exc
 
-    # 4. 将 JSON 响应转换为 Python 字典
-    data = response.json()
-
-    # 5. 提取模型生成的文本
+    # 解析 JSON
     try:
-        content = data["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError) as exc:
-        raise RuntimeError(
-            f"无法识别模型返回的数据结构：{data}"
-        ) from exc
+        data = response.json()
+    except ValueError as exc:
+        raise RuntimeError("LLM API 返回的不是有效 JSON") from exc
 
-    if not isinstance(content, str):
-        raise RuntimeError("模型没有返回有效的文本内容")
+    if not isinstance(data, dict):
+        raise RuntimeError("LLM API 返回的数据格式不正确")
 
-    return content
+    # 检查 API 是否在 HTTP 200 中返回了错误
+    if "error" in data:
+        raise RuntimeError(f"LLM API 返回错误：{data['error']}")
+
+    choices = data.get("choices")
+
+    if not isinstance(choices, list) or not choices:
+        raise RuntimeError("LLM API 没有返回有效的 choices")
+
+    choice = choices[0]
+
+    if not isinstance(choice, dict):
+        raise RuntimeError("模型返回的 choice 数据格式不正确")
+
+    message = choice.get("message")
+
+    if not isinstance(message, dict):
+        raise RuntimeError("模型没有返回有效的 message")
+
+    return {
+        "message": message,
+        "finish_reason": choice.get("finish_reason"),
+    }
+

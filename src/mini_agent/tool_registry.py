@@ -1,51 +1,138 @@
 
 import json
 
-from mini_agent.tools import list_files
+from mini_agent.tools import (
+    list_files,
+    read_file,
+    write_file,
+    search_files,
+)
 
 
 class ToolRegistry:
     """
     工具注册表。
 
-    负责：
-    1. 管理工具函数
-    2. 向 LLM 提供工具定义
-    3. 根据模型的请求执行对应工具
+    负责管理工具、提供工具定义和执行工具。
     """
 
     def __init__(self):
+
+        # Python 函数注册表
         self._tools = {
             "list_files": list_files,
+            "read_file": read_file,
+            "write_file": write_file,
+            "search_files": search_files,
         }
 
-        # 提供给 LLM 的工具说明
+        # 提供给 LLM 的工具定义
         self._definitions = [
+
             {
                 "type": "function",
                 "function": {
                     "name": "list_files",
                     "description": (
-                        "List files and directories inside the "
-                        "Code Agent project workspace. "
-                        "Use this when you need to inspect project files."
+                        "列出 Code Agent 项目工作目录中的文件和文件夹。"
                     ),
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "path": {
                                 "type": "string",
-                                "description": (
-                                    "Directory path relative to "
-                                    "the project root. Defaults to '.'"
-                                ),
+                                "description": "相对于项目根目录的目录路径",
                             }
                         },
                         "required": [],
                         "additionalProperties": False,
                     },
                 },
-            }
+            },
+
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": (
+                        "读取项目工作目录中的 UTF-8 文本文件。"
+                        "需要查看代码或文档时使用。"
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "相对于项目根目录的文件路径",
+                            }
+                        },
+                        "required": ["path"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+
+            {
+                "type": "function",
+                "function": {
+                    "name": "write_file",
+                    "description": (
+                        "在项目工作目录中创建或修改文本文件。"
+                        "只有用户明确要求创建或修改文件时才使用。"
+                        "默认不覆盖已有文件；只有用户明确要求覆盖时，"
+                        "才设置 overwrite 为 true。"
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "相对于项目根目录的文件路径",
+                            },
+                            "content": {
+                                "type": "string",
+                                "description": "需要写入的完整文件内容",
+                            },
+                            "overwrite": {
+                                "type": "boolean",
+                                "description": (
+                                    "是否覆盖已有文件，默认 false"
+                                ),
+                            },
+                        },
+                        "required": ["path", "content"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+
+            {
+                "type": "function",
+                "function": {
+                    "name": "search_files",
+                    "description": (
+                        "在项目目录的文本文件中搜索关键词，"
+                        "返回文件路径、行号和匹配内容。"
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {
+                                "type": "string",
+                                "description": "需要搜索的关键词",
+                            },
+                            "path": {
+                                "type": "string",
+                                "description": (
+                                    "搜索起始目录，默认为项目根目录"
+                                ),
+                            },
+                        },
+                        "required": ["query"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
         ]
 
     def get_definitions(self) -> list[dict]:
@@ -57,21 +144,24 @@ class ToolRegistry:
 
     def execute(self, tool_call: dict) -> str:
         """
-        根据 LLM 返回的工具调用请求执行工具。
-
-        参数：
-            tool_call: 模型生成的工具调用信息
-
-        返回：
-            工具执行结果
+        根据 LLM 返回的工具调用请求执行对应函数。
         """
 
+        if not isinstance(tool_call, dict):
+            return "工具调用格式错误"
+
         function_info = tool_call.get("function", {})
+
+        if not isinstance(function_info, dict):
+            return "工具函数信息格式错误"
 
         tool_name = function_info.get("name")
         arguments_text = function_info.get("arguments", "{}")
 
-        # 检查工具是否存在
+        if not isinstance(tool_name, str):
+            return "工具名称无效"
+
+        # 根据名称查找 Python 函数
         tool_function = self._tools.get(tool_name)
 
         if tool_function is None:
@@ -81,8 +171,12 @@ class ToolRegistry:
         try:
             if isinstance(arguments_text, str):
                 arguments = json.loads(arguments_text)
-            else:
+
+            elif isinstance(arguments_text, dict):
                 arguments = arguments_text
+
+            else:
+                return "工具参数格式错误"
 
         except json.JSONDecodeError as exc:
             return f"工具参数 JSON 解析失败：{exc}"
@@ -90,10 +184,13 @@ class ToolRegistry:
         if not isinstance(arguments, dict):
             return "工具参数必须是 JSON 对象"
 
-        # 执行工具
+        # 调用真正的 Python 工具函数
         try:
             result = tool_function(**arguments)
             return str(result)
 
         except Exception as exc:
-            return f"工具执行失败：{type(exc).__name__}: {exc}"
+            return (
+                f"工具执行失败："
+                f"{type(exc).__name__}: {exc}"
+            )

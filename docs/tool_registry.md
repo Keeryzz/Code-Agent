@@ -5,110 +5,129 @@
 
 ## 1. 文件作用
 
-ToolRegistry 负责统一管理 Agent 的工具。
+ToolRegistry 是工具管理中心。
 
-它连接两个部分：
+负责：
+- 注册 Python 工具函数
+- 向 LLM 提供工具定义
+- 根据模型返回的工具名称找到函数
+- 解析工具参数
+- 执行对应函数
 
-- LLM：了解有哪些工具可以调用。
-- Python：根据模型的工具请求找到对应函数并执行。
+## 2. 核心数据结构
 
-## 2. 核心类：ToolRegistry
+### _tools
 
-### __init__()
+Python 工具函数映射表：
 
-初始化工具注册表。
+```python
+self._tools = {
+    "list_files": list_files,
+    "read_file": read_file,
+    "write_file": write_file,
+    "search_files": search_files,
+}
+```
 
-目前注册了：
+Key 是工具名称，Value 是 Python 函数。
 
-- list_files
+### _definitions
 
-同时保存提供给 LLM 的工具定义。
+提供给 LLM 的工具定义。
+
+包含：
+- 工具名称
+- 功能描述
+- 参数名称
+- 参数类型
+- 必须提供的参数
+
+注意：工具定义不是 Python 函数，而是告诉模型如何请求这些函数的数据结构。
+
+## 3. 核心函数
 
 ### get_definitions()
 
-返回工具定义列表。
+返回所有工具定义。
 
-工具定义包括：
-
-- 工具名称
-- 工具描述
-- 参数名称
-- 参数类型
-- 必要参数
-
-LLM 根据这些描述决定是否调用工具。
+由 Agent 调用，再通过 llm.py 发送给模型。
 
 ### execute()
 
-接收模型返回的 tool_call。
+根据模型返回的 tool_call 执行对应 Python 函数。
 
-执行过程：
+执行流程：
 
 1. 获取工具名称。
-2. 获取模型提供的 JSON 参数。
-3. 解析 JSON。
-4. 根据工具名称查找 Python 函数。
-5. 执行对应函数。
+2. 从 _tools 中查找函数。
+3. 解析 arguments JSON。
+4. 检查参数类型。
+5. 使用关键字参数解包调用函数。
 6. 返回执行结果。
 
-## 3. 两种重要的数据结构
+## 4. 重要代码解析
 
-### 提供给 LLM 的工具定义
+### self._tools.get(tool_name)
+
+根据模型提供的工具名称找到对应函数。
+
+### json.loads()
+
+将模型生成的 JSON 字符串转换为 Python 字典。
+
+### tool_function(**arguments)
+
+将字典中的参数解包成函数的关键字参数。
+
+例如：
 
 ```python
-{
-    "type": "function",
-    "function": {
-        "name": "list_files",
-        "description": "查看项目目录",
-        "parameters": {}
-    }
-}
+arguments = {"path": "README.md"}
+
+tool_function(**arguments)
 ```
 
-### LLM 返回的工具调用
+相当于：
 
 ```python
-{
-    "id": "call_xxx",
-    "type": "function",
-    "function": {
-        "name": "list_files",
-        "arguments": "{\"path\":\".\"}"
-    }
-}
+tool_function(path="README.md")
 ```
 
-前者告诉模型可以使用什么工具。
-
-后者告诉程序模型想调用什么工具。
-
-## 4. 模块调用关系
+## 5. 模块调用关系
 
 ```text
 Agent
   ↓
-ToolRegistry
+ToolRegistry.get_definitions()
   ↓
-查找工具
+LLM
+
+LLM 返回 tool_call
   ↓
-执行 Python 函数
+ToolRegistry.execute()
   ↓
-返回结果
+找到对应 Python 函数
+  ↓
+tools.py
+  ↓
+返回工具执行结果
 ```
 
-## 5. 涉及的 Python 知识
+## 6. 涉及的 Python 知识
 
 - 类和对象
-- Python 字典
+- 字典
+- dict.get()
 - JSON 解析
+- **kwargs 参数解包
 - 函数映射
-- 字典 get()
-- 函数动态调用
 - 异常处理
 
-## 6. 当前局限性
+## 7. 当前支持的工具
 
-目前只注册了 list_files。
+- list_files
+- read_file
+- write_file
+- search_files
 
-后续增加工具时，可以继续扩展注册表，并进一步增加参数校验、权限控制和工具执行日志。
+后续可以继续扩展终端命令执行、代码测试等能力。

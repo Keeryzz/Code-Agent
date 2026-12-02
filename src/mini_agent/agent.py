@@ -6,27 +6,42 @@ from mini_agent.tool_registry import ToolRegistry
 SYSTEM_PROMPT = """
 你是一个专业、严谨的 Code Agent。
 
-你可以使用提供的工具来了解当前项目。
+你可以使用以下工具操作当前项目：
 
-当需要查看项目目录时，使用 list_files 工具。
-不要假装执行了没有实际执行的操作。
+1. list_files：
+   查看项目目录和文件结构。
 
-根据工具返回的真实结果回答用户。
+2. read_file：
+   读取项目中的文本文件，了解代码和文档内容。
+
+3. write_file：
+   创建或修改项目文件。
+   只有用户明确要求创建或修改文件时才能使用。
+   默认不能覆盖已有文件，除非用户明确要求修改或覆盖。
+
+4. search_files：
+   在项目文件中搜索关键词。
+
+工作原则：
+
+- 需要了解项目结构时，使用 list_files。
+- 需要理解代码时，使用 read_file。
+- 需要查找函数或变量时，使用 search_files。
+- 修改代码前，优先使用 read_file 了解原有内容。
+- 只有用户明确要求修改文件时才调用 write_file。
+- 不要假装执行了没有实际执行的文件操作。
+- 必须根据工具实际返回的结果回答用户。
+- 不要尝试读取密钥、环境变量或敏感文件。
 """
 
-# 最多保留的完整用户对话轮数
-MAX_HISTORY_TURNS = 10
 
-# 单次用户任务最多进行的模型调用轮数
+MAX_HISTORY_TURNS = 10
 MAX_AGENT_STEPS = 5
 
 
 class Agent:
 
     def __init__(self):
-        """
-        初始化 Agent。
-        """
 
         self.messages = [
             {
@@ -40,9 +55,6 @@ class Agent:
     def _get_recent_turn_messages(self) -> list[dict]:
         """
         按完整用户对话轮次保留历史。
-
-        一个用户轮次可能包含：
-        user -> assistant(tool_calls) -> tool -> assistant
         """
 
         turns = []
@@ -73,7 +85,7 @@ class Agent:
 
     def _build_context_messages(self) -> list[dict]:
         """
-        构造本次发送给 LLM 的消息历史。
+        构造发送给 LLM 的消息历史。
         """
 
         system_message = self.messages[0]
@@ -84,9 +96,7 @@ class Agent:
 
     def _trim_history(self) -> None:
         """
-        清理过早的对话历史。
-
-        保证一个完整的工具调用过程不会被截断。
+        清理过早的完整对话历史。
         """
 
         system_message = self.messages[0]
@@ -97,13 +107,12 @@ class Agent:
 
     def chat(self, user_input: str) -> str:
         """
-        Agent 的核心执行入口。
+        Agent 核心执行入口。
 
         接收用户输入，调用 LLM，
         根据模型结果执行工具，直到获得最终回答。
         """
 
-        # 1. 检查用户输入
         if not isinstance(user_input, str):
             raise TypeError("user_input 必须是字符串")
 
@@ -112,10 +121,8 @@ class Agent:
         if not user_input:
             raise ValueError("用户输入不能为空")
 
-        # 记录本次对话开始前的历史长度
         original_history_length = len(self.messages)
 
-        # 2. 保存用户消息
         self.messages.append({
             "role": "user",
             "content": user_input,
@@ -123,14 +130,14 @@ class Agent:
 
         try:
 
-            # 3. 开始 Agent Loop
+            # Agent Loop
             for step in range(MAX_AGENT_STEPS):
 
                 print(f"\n[Agent] 第 {step + 1} 轮模型调用")
 
                 context_messages = self._build_context_messages()
 
-                # 4. 调用模型，并提供可用工具
+                # 向模型提供完整对话历史和工具定义
                 llm_result = call_llm(
                     context_messages,
                     tools=self.tool_registry.get_definitions(),
@@ -142,66 +149,70 @@ class Agent:
                 if not isinstance(assistant_message, dict):
                     raise RuntimeError("模型返回的消息格式不正确")
 
-                # 5. 保存模型消息
+                # 保存模型的完整消息
                 self.messages.append(assistant_message)
 
                 tool_calls = assistant_message.get("tool_calls") or []
 
-                # 6. 判断模型是否请求调用工具
+                # 模型请求调用工具
                 if tool_calls:
 
-                    print(f"[Agent] 模型请求调用 {len(tool_calls)} 个工具")
+                    print(
+                        f"[Agent] 模型请求调用 {len(tool_calls)} 个工具"
+                    )
 
                     for tool_call in tool_calls:
 
                         tool_call_id = tool_call.get("id")
 
                         if not isinstance(tool_call_id, str) or not tool_call_id:
-                            raise RuntimeError("模型返回的工具调用缺少有效 ID")
+                            raise RuntimeError(
+                                "模型返回的工具调用缺少有效 ID"
+                            )
 
-                        # 7. 执行工具
+                        # 通过注册表执行工具
                         result = self.tool_registry.execute(tool_call)
 
                         print("[Agent] 工具执行完成")
 
-                        # 8. 将工具结果添加到消息历史
+                        # 将工具执行结果反馈给 LLM
                         self.messages.append({
                             "role": "tool",
                             "tool_call_id": tool_call_id,
                             "content": result,
                         })
 
-                    # 工具执行完成，重新调用模型
+                    # 让模型根据工具结果继续处理
                     continue
 
                 if finish_reason == "tool_calls":
-                    raise RuntimeError("模型标记了工具调用，但没有返回工具列表")
+                    raise RuntimeError(
+                        "模型标记了工具调用，但没有返回工具列表"
+                    )
 
-                # 9. 模型没有请求工具，检查是否正常完成
                 if finish_reason != "stop":
                     raise RuntimeError(
-                        f"模型没有正常完成回答，finish_reason={finish_reason}"
+                        f"模型没有正常完成回答：{finish_reason}"
                     )
 
                 response = assistant_message.get("content")
 
                 if not isinstance(response, str):
-                    raise RuntimeError("模型没有返回有效的文本回答")
+                    raise RuntimeError(
+                        "模型没有返回有效的文本回答"
+                    )
 
-                # 10. 清理历史
                 self._trim_history()
 
-                # 返回最终回答
                 return response
 
-            # 超过最大调用轮数
             raise RuntimeError(
                 f"Agent 超过最大循环次数：{MAX_AGENT_STEPS}"
             )
 
         except Exception:
 
-            # 本次任务失败时，回滚本次产生的全部消息
+            # 当前任务失败时，回滚本次产生的消息
             del self.messages[original_history_length:]
 
             raise

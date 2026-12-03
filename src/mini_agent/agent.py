@@ -2,6 +2,7 @@
 from mini_agent.llm import call_llm
 from mini_agent.tool_registry import ToolRegistry
 from mini_agent.planner import Planner
+from mini_agent.task_manager import TaskManager
 
 
 SYSTEM_PROMPT = """
@@ -61,17 +62,11 @@ SYSTEM_PROMPT = """
 # =========================
 
 MAX_HISTORY_TURNS = 10
-
-# 一次 chat() 最多进行 10 轮模型调用
 MAX_AGENT_STEPS = 10
 
-# 自主代码修复的最大追加次数
 MAX_REPAIR_ATTEMPTS = 3
-
-# 发送给 LLM 的检查结果最大字符数
 MAX_REPAIR_OUTPUT_CHARS = 12000
 
-# 自主修复时固定执行的检查命令
 REPAIR_CHECK_COMMANDS = (
     "python -m compileall -q src",
     "python -m unittest discover",
@@ -93,8 +88,15 @@ class Agent:
         # 2. 初始化工具注册表
         self.tool_registry = ToolRegistry()
 
-        # 3. 初始化任务规划器
+        # 3. 初始化 Planner
         self.planner = Planner()
+
+        # 4. 初始化任务状态管理器
+        self.task_manager = TaskManager()
+
+    # =========================
+    # 上下文管理
+    # =========================
 
     def _get_recent_turn_messages(self) -> list[dict]:
         """
@@ -133,15 +135,11 @@ class Agent:
     ) -> list[dict]:
         """
         构造本次发送给 LLM 的消息。
-
-        根据当前任务的授权情况，
-        临时添加文件写入权限说明。
         """
 
         system_message = self.messages[0]
         recent_messages = self._get_recent_turn_messages()
 
-        # 复制系统消息，避免修改长期保存的原始提示词
         system_message = dict(system_message)
 
         if allow_file_writes:
@@ -192,16 +190,8 @@ class Agent:
     ) -> str:
         """
         Agent 核心执行入口。
-
-        参数：
-            user_input: 用户输入
-            allow_file_writes: 当前任务是否获得文件写入授权
-
-        返回：
-            模型生成的最终回答
         """
 
-        # 1. 检查用户输入
         if not isinstance(user_input, str):
             raise TypeError("user_input 必须是字符串")
 
@@ -215,10 +205,8 @@ class Agent:
                 "allow_file_writes 必须是布尔值"
             )
 
-        # 保存当前任务开始前的消息长度
         original_history_length = len(self.messages)
 
-        # 2. 保存用户消息
         self.messages.append({
             "role": "user",
             "content": user_input,
@@ -226,26 +214,22 @@ class Agent:
 
         try:
 
-            # 3. Agent Loop
             for step in range(MAX_AGENT_STEPS):
 
                 print(
                     f"\n[Agent] 第 {step + 1} 轮模型调用"
                 )
 
-                # 4. 构造当前上下文和权限说明
                 context_messages = self._build_context_messages(
                     allow_file_writes=allow_file_writes
                 )
 
-                # 5. 调用 LLM
                 llm_result = call_llm(
                     context_messages,
                     tools=self.tool_registry.get_definitions(),
                 )
 
                 assistant_message = llm_result["message"]
-
                 finish_reason = llm_result.get("finish_reason")
 
                 if not isinstance(assistant_message, dict):
@@ -253,12 +237,10 @@ class Agent:
                         "模型返回的消息格式不正确"
                     )
 
-                # 6. 保存模型消息
                 self.messages.append(assistant_message)
 
                 tool_calls = assistant_message.get("tool_calls") or []
 
-                # 7. 处理工具调用
                 if tool_calls:
 
                     print(
@@ -278,7 +260,6 @@ class Agent:
                                 "模型返回的工具调用缺少有效 ID"
                             )
 
-                        # 8. 执行工具，并传递写入授权状态
                         result = self.tool_registry.execute(
                             tool_call,
                             allow_file_writes=allow_file_writes,
@@ -286,7 +267,6 @@ class Agent:
 
                         print("[Agent] 工具处理完成")
 
-                        # 9. 将结果返回给模型
                         self.messages.append({
                             "role": "tool",
                             "tool_call_id": tool_call_id,
@@ -312,7 +292,6 @@ class Agent:
                         "模型没有返回有效的文本回答"
                     )
 
-                # 10. 清理历史并返回最终回答
                 self._trim_history()
 
                 return response
@@ -323,7 +302,6 @@ class Agent:
 
         except Exception:
 
-            # 回滚本次任务产生的消息历史
             del self.messages[original_history_length:]
 
             raise
@@ -335,9 +313,6 @@ class Agent:
     def _run_repair_checks(self) -> list[dict]:
         """
         运行自主修复循环所需的固定检查命令。
-
-        检查命令由程序固定执行，
-        不让 LLM 自己决定检查命令。
         """
 
         checks = []
@@ -395,8 +370,7 @@ class Agent:
             )
 
             lines.append(
-                f"\n[{check_status}] "
-                f"{item.get('command', '未知命令')}"
+                f"\n[{check_status}] {item.get('command', '未知命令')}"
             )
 
             lines.append(
@@ -421,16 +395,6 @@ class Agent:
     ) -> str:
         """
         执行自主代码修复循环。
-
-        流程：
-        初次执行用户任务
-        -> 自动检查
-        -> 将错误反馈给 LLM
-        -> 再次修改
-        -> 重新检查
-
-        max_repair_attempts 表示初次修改之后，
-        允许追加修复的次数。
         """
 
         if not isinstance(user_input, str):
@@ -452,7 +416,6 @@ class Agent:
                 "必须明确设置 allow_file_writes=True。"
             )
 
-        # bool 是 int 的子类，因此单独排除 bool
         if (
             isinstance(max_repair_attempts, bool)
             or not isinstance(max_repair_attempts, int)
@@ -467,7 +430,6 @@ class Agent:
                 f"{MAX_REPAIR_ATTEMPTS} 之间"
             )
 
-        # 第一次执行：根据用户要求修改代码
         print("\n[Repair] 开始执行用户任务")
 
         self.chat(
@@ -479,7 +441,6 @@ class Agent:
 
         checks = self._run_repair_checks()
 
-        # 检查失败时，把错误信息反馈给 LLM
         while (
             not all(item["passed"] for item in checks)
             and repair_attempts < max_repair_attempts
@@ -520,12 +481,12 @@ class Agent:
 
 请按照以下要求处理：
 
-1. 先阅读相关代码，定位错误原因，不要只根据报错猜测。
+1. 先阅读相关代码，定位错误原因。
 2. 只修改与原始任务和当前错误直接相关的文件。
-3. 当前任务已经获得文件写入授权，可以使用 write_file 修改代码。
+3. 当前任务已经获得用户写入授权。
 4. 修改后使用 get_file_diff 检查实际差异。
 5. 不要把尚未验证的修改描述为已经修复成功。
-6. 不要自行扩大任务范围，也不要执行不在白名单中的命令。
+6. 不要自行扩大任务范围。
 
 请实际尝试修复，而不是仅仅向用户解释错误。
 修复结束后简要说明修改了什么；我会再次自动运行检查。
@@ -556,14 +517,9 @@ class Agent:
         allow_file_writes: bool = False,
     ) -> str:
         """
-        先生成任务计划，再按顺序执行每一步。
+        先规划，再按照计划执行。
 
-        参数：
-            user_input: 用户的原始任务
-            allow_file_writes: 是否允许 Agent 修改文件
-
-        返回：
-            任务计划和执行结果报告
+        同时使用 TaskManager 记录每个步骤的状态。
         """
 
         if not isinstance(user_input, str):
@@ -579,15 +535,17 @@ class Agent:
                 "allow_file_writes 必须是布尔值"
             )
 
-        # 1. 调用 Planner 生成计划
+        # 1. Planner 生成计划
         print("\n[Planner] 正在分析任务并生成计划")
 
         plan = self.planner.create_plan(user_input)
 
+        # 2. TaskManager 根据计划创建任务状态
+        state = self.task_manager.create_task(plan)
+
         steps = plan["steps"]
         total_steps = len(steps)
 
-        # 2. 整理计划报告
         report_lines = [
             f"任务目标：{plan['goal']}",
             "\n执行计划：",
@@ -600,10 +558,7 @@ class Agent:
                 f"\n   预期结果：{step['expected_result']}"
             )
 
-        # 3. 在终端展示规划结果
-        print(
-            f"\n[Planner] 任务目标：{plan['goal']}"
-        )
+        print(f"\n[Planner] 任务目标：{plan['goal']}")
 
         for index, step in enumerate(steps, start=1):
 
@@ -616,7 +571,7 @@ class Agent:
 
         completed_steps = 0
 
-        # 4. 按照计划顺序执行每个步骤
+        # 3. 按照计划顺序执行
         for index, step in enumerate(steps, start=1):
 
             print(
@@ -624,7 +579,9 @@ class Agent:
                 f"{index}/{total_steps} 步"
             )
 
-            # 5. 将当前计划步骤转换成 Agent 任务
+            # 更新步骤状态为 running
+            self.task_manager.start_step(index)
+
             step_prompt = f"""
 你正在按照一个已经生成的任务计划执行任务。
 
@@ -654,7 +611,7 @@ class Agent:
 
             try:
 
-                # 6. 复用原来的 Agent Loop
+                # 4. 使用普通 Agent Loop 执行步骤
                 step_result = self.chat(
                     step_prompt,
                     allow_file_writes=allow_file_writes,
@@ -662,19 +619,38 @@ class Agent:
 
             except Exception as exc:
 
-                # 当前步骤失败，停止后续步骤
+                error_message = (
+                    f"{type(exc).__name__}: {exc}"
+                )
+
+                # 5. 记录当前步骤失败
+                self.task_manager.fail_step(
+                    index,
+                    error_message,
+                )
+
                 report_lines.append(
                     f"\n[失败] 第 {index}/{total_steps} 步："
                     f"{step['description']}"
                 )
 
                 report_lines.append(
-                    f"错误：{type(exc).__name__}: {exc}"
+                    f"错误：{error_message}"
                 )
 
+                print(
+                    f"[TaskManager] 第 {index} 步执行失败"
+                )
+
+                # 失败后停止后续步骤
                 break
 
-            # 7. 保存当前步骤的执行反馈
+            # 6. 记录当前步骤完成
+            self.task_manager.complete_step(
+                index,
+                step_result,
+            )
+
             completed_steps += 1
 
             report_lines.append(
@@ -687,15 +663,59 @@ class Agent:
                 f"执行反馈：{step_result}"
             )
 
-        # 8. 汇总任务执行情况
+            print(
+                f"[TaskManager] 第 {index} 步已完成"
+            )
+
+        # 7. 获取最终任务状态
+        final_state = self.task_manager.get_state()
+
         report_lines.append(
             f"\n计划执行情况：Agent 已完成 "
             f"{completed_steps}/{total_steps} 个步骤的交互执行。"
         )
 
         report_lines.append(
-            "注意：步骤有返回结果不等于预期结果已被独立验证；"
-            "仍需结合测试输出或人工检查确认。"
+            f"任务最终状态：{final_state['status']}"
+        )
+
+        report_lines.append("\n各步骤状态：")
+
+        status_labels = {
+            "pending": "待执行",
+            "running": "执行中",
+            "completed": "已完成",
+            "failed": "失败",
+        }
+
+        for step_state in final_state["steps"]:
+
+            status_text = status_labels[
+                step_state["status"]
+            ]
+
+            report_lines.append(
+                f"{step_state['number']}. "
+                f"[{status_text}] "
+                f"{step_state['description']}"
+            )
+
+        report_lines.append(
+            "\n说明：步骤标记为完成，只表示 Agent "
+            "正常返回了执行结果，不代表预期结果已经得到独立验证。"
         )
 
         return "\n".join(report_lines)
+
+    # =========================
+    # 查询任务状态
+    # =========================
+
+    def get_task_state(self) -> dict | None:
+        """
+        获取最近一次计划任务的状态。
+
+        返回值是独立副本，外部修改不会影响内部状态。
+        """
+
+        return self.task_manager.get_state()

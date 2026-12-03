@@ -13,27 +13,29 @@ SYSTEM_PROMPT = """
 3. write_file：创建或修改项目文件。
 4. search_files：搜索项目内容。
 5. run_command：执行允许的开发检查命令。
+6. get_file_diff：查看文件最近一次修改前后的差异。
+7. restore_file：将文件恢复到最近一次修改之前的状态。
 
 你的代码分析与修复工作流程：
 
 第一步：了解代码。
-需要分析某个文件时，优先使用 read_file。
+需要分析某个文件时，优先使用 read_file，必要时使用 list_files 和 search_files。
 
 第二步：检查问题。
-根据用户要求使用 run_command 运行语法检查或测试。
+根据用户要求使用 run_command 运行允许的语法检查或测试命令。
 
 第三步：分析错误。
-根据真实执行结果和代码内容，解释错误原因，
-提出具体的修改方案。
+根据真实执行结果和代码内容，解释错误原因，提出具体的修改方案。
 
 第四步：修改代码。
-只有当前请求明确获得文件写入授权时，
-才能使用 write_file。
+只有当前请求明确获得文件写入授权时，才能使用 write_file。
 没有授权时，只能分析和提出方案。
 
-第五步：验证修改。
-修改完成后，根据需要再次运行检查命令，
-并根据真实执行结果判断是否修复成功。
+第五步：检查修改。
+修改文件后，使用 get_file_diff 查看实际变化，确认没有无关修改。
+
+第六步：验证修改。
+根据需要再次运行检查命令，并根据真实执行结果判断是否修复成功。
 
 工作原则：
 
@@ -43,12 +45,20 @@ SYSTEM_PROMPT = """
 - 尽量保留原有结构，避免无关重构。
 - 只修改与当前任务直接相关的文件。
 - 不要访问密钥、环境变量或其他敏感文件。
+- 只有用户明确要求恢复时，才能使用 restore_file。
 - 必须根据工具实际返回的结果回答用户。
 """
 
 
 MAX_HISTORY_TURNS = 10
 MAX_AGENT_STEPS = 5
+MAX_REPAIR_ATTEMPTS = 3
+MAX_REPAIR_OUTPUT_CHARS = 12000
+
+REPAIR_CHECK_COMMANDS = (
+    "python -m compileall -q src",
+    "python -m unittest discover",
+)
 
 
 class Agent:
@@ -107,7 +117,6 @@ class Agent:
         """
 
         system_message = self.messages[0]
-
         recent_messages = self._get_recent_turn_messages()
 
         # 复制系统消息，避免修改长期保存的原始提示词
@@ -141,7 +150,6 @@ class Agent:
         """
 
         system_message = self.messages[0]
-
         recent_messages = self._get_recent_turn_messages()
 
         self.messages = [
@@ -209,7 +217,6 @@ class Agent:
                 )
 
                 assistant_message = llm_result["message"]
-
                 finish_reason = llm_result.get("finish_reason")
 
                 if not isinstance(assistant_message, dict):
@@ -288,3 +295,197 @@ class Agent:
             del self.messages[original_history_length:]
 
             raise
+
+    def _run_repair_checks(self) -> list[dict]:
+        """
+        运行自主修复循环所需的固定检查命令。
+
+        这里不让 LLM 自己决定检查命令，
+        而是由程序固定执行白名单中的命令，保证检查过程可控。
+        """
+
+        checks = []
+
+        for command in REPAIR_CHECK_COMMANDS:
+
+            result = self.tool_registry.execute({
+                "type": "function",
+                "function": {
+                    "name": "run_command",
+                    "arguments": {
+                        "command": command,
+                    },
+                },
+            })
+
+            passed = "执行状态：成功" in result
+
+            checks.append({
+                "command": command,
+                "passed": passed,
+                "output": result,
+            })
+
+        return checks
+
+    @staticmethod
+    def _format_repair_report(
+        checks: list[dict],
+        repair_attempts: int,
+        max_repair_attempts: int,
+    ) -> str:
+        """
+        将检查结果整理成用户可读的修复报告。
+        """
+
+        all_passed = bool(checks) and all(
+            item.get("passed") is True
+            for item in checks
+        )
+
+        status = "通过" if all_passed else "未通过"
+
+        lines = [
+            f"自主代码修复结果：{status}",
+            f"追加修复次数：{repair_attempts}/{max_repair_attempts}",
+            "",
+            "自动检查详情：",
+        ]
+
+        for item in checks:
+
+            check_status = (
+                "通过" if item.get("passed") else "失败"
+            )
+
+            lines.append(
+                f"\n[{check_status}] {item.get('command', '未知命令')}"
+            )
+            lines.append(str(item.get("output", "无检查输出")))
+
+        if not all_passed:
+            lines.append(
+                "\n提示：达到本次修复次数上限后，检查仍未全部通过。"
+                "请根据上面的错误信息进行人工检查。"
+            )
+
+        return "\n".join(lines)
+
+    def repair_code(
+        self,
+        user_input: str,
+        allow_file_writes: bool = False,
+        max_repair_attempts: int = MAX_REPAIR_ATTEMPTS,
+    ) -> str:
+        """
+        执行自主代码修复循环。
+
+        流程：初次执行用户任务 -> 自动检查 -> 将错误反馈给 LLM
+        -> 再次修改 -> 重新检查，直到通过或达到重试上限。
+
+        max_repair_attempts 表示初次修改之后，允许追加修复的次数。
+        """
+
+        if not isinstance(user_input, str):
+            raise TypeError("user_input 必须是字符串")
+
+        user_input = user_input.strip()
+
+        if not user_input:
+            raise ValueError("用户输入不能为空")
+
+        if not isinstance(allow_file_writes, bool):
+            raise TypeError("allow_file_writes 必须是布尔值")
+
+        if not allow_file_writes:
+            raise PermissionError(
+                "自主代码修复会修改项目文件，"
+                "必须明确设置 allow_file_writes=True。"
+            )
+
+        # bool 是 int 的子类，因此单独排除 bool。
+        if (
+            isinstance(max_repair_attempts, bool)
+            or not isinstance(max_repair_attempts, int)
+        ):
+            raise TypeError("max_repair_attempts 必须是整数")
+
+        if not 0 <= max_repair_attempts <= MAX_REPAIR_ATTEMPTS:
+            raise ValueError(
+                f"max_repair_attempts 必须在 0 到 "
+                f"{MAX_REPAIR_ATTEMPTS} 之间"
+            )
+
+        # 第一次执行：让 Agent 根据用户原始要求修改代码。
+        print("\n[Repair] 开始执行用户任务")
+        self.chat(
+            user_input,
+            allow_file_writes=True,
+        )
+
+        repair_attempts = 0
+        checks = self._run_repair_checks()
+
+        # 检查失败时，将错误信息反馈给 LLM，要求它继续修复。
+        while (
+            not all(item["passed"] for item in checks)
+            and repair_attempts < max_repair_attempts
+        ):
+
+            print(
+                f"\n[Repair] 自动检查未通过，"
+                f"开始第 {repair_attempts + 1} 次追加修复"
+            )
+
+            failure_details = []
+
+            for item in checks:
+
+                output = str(item["output"])
+
+                if len(output) > MAX_REPAIR_OUTPUT_CHARS:
+                    output = (
+                        output[:MAX_REPAIR_OUTPUT_CHARS]
+                        + "\n[检查输出过长，已截断]"
+                    )
+
+                failure_details.append(
+                    f"检查命令：{item['command']}\n"
+                    f"检查结果：{'通过' if item['passed'] else '失败'}\n"
+                    f"执行输出：\n{output}"
+                )
+
+            repair_prompt = f"""
+刚才的自动检查没有全部通过，请继续修复当前任务中的代码问题。
+
+用户最初的任务：
+{user_input}
+
+本轮自动检查结果：
+{chr(10).join(failure_details)}
+
+请按照以下要求处理：
+1. 先阅读相关代码，定位错误原因，不要只根据报错猜测。
+2. 只修改与原始任务和当前错误直接相关的文件。
+3. 当前任务已经获得文件写入授权，可以使用 write_file 修改代码。
+4. 修改后使用 get_file_diff 检查实际差异。
+5. 不要把尚未验证的修改描述为已经修复成功。
+6. 不要自行扩大任务范围，也不要执行不在白名单中的命令。
+
+请实际尝试修复，而不是仅仅向用户解释错误。
+修复结束后简要说明修改了什么；我会再次自动运行检查。
+"""
+
+            self.chat(
+                repair_prompt,
+                allow_file_writes=True,
+            )
+
+            repair_attempts += 1
+            checks = self._run_repair_checks()
+
+        return self._format_repair_report(
+            checks=checks,
+            repair_attempts=repair_attempts,
+            max_repair_attempts=max_repair_attempts,
+        )

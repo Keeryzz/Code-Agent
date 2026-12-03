@@ -124,3 +124,38 @@ run_command
 - 测试通过不等于业务逻辑完全正确，测试覆盖范围取决于项目已有测试。
 - 自动修复仅依赖 LLM 对错误信息的分析，不能保证每次都能修复成功。
 - 修复失败时会保留修改现场并报告结果，不会自动回滚；用户可以检查 Diff 后决定是否恢复。
+
+
+## Planner 任务规划模块
+
+Agent 现在可以通过 Planner 生成任务计划。
+
+### 新增方法
+
+`plan_and_execute()`
+
+先调用 `Planner.create_plan()` 获取计划，再逐个调用原有的 `chat()` 执行步骤。
+
+### 模块关系
+
+```text
+Agent
+  ↓
+Planner
+  ↓
+LLM
+  ↓
+结构化 JSON 计划
+  ↓
+Agent
+  ↓
+chat()
+  ↓
+ToolRegistry
+  ↓
+Tools
+```
+
+Planner 只负责规划，Agent 负责执行。
+
+这种设计将任务规划与工具执行分离，使系统更容易扩展。

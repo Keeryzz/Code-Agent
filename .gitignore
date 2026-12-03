@@ -35,3 +35,5 @@ dist/
 .DS_Store
 Thumbs.db
 
+# Code Agent local backups
+.code_agent_backups/

@@ -7,15 +7,14 @@ from mini_agent.tools import (
     write_file,
     search_files,
     run_command,
+    get_file_diff,
+    restore_file,
 )
 
 
 class ToolRegistry:
 
     def __init__(self):
-        """
-        初始化工具注册表。
-        """
 
         # Python 工具函数映射表
         self._tools = {
@@ -24,6 +23,8 @@ class ToolRegistry:
             "write_file": write_file,
             "search_files": search_files,
             "run_command": run_command,
+            "get_file_diff": get_file_diff,
+            "restore_file": restore_file,
         }
 
         # 提供给 LLM 的工具定义
@@ -37,9 +38,7 @@ class ToolRegistry:
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "path": {
-                                "type": "string",
-                            }
+                            "path": {"type": "string"}
                         },
                         "required": [],
                         "additionalProperties": False,
@@ -55,9 +54,7 @@ class ToolRegistry:
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "path": {
-                                "type": "string",
-                            }
+                            "path": {"type": "string"}
                         },
                         "required": ["path"],
                         "additionalProperties": False,
@@ -70,22 +67,17 @@ class ToolRegistry:
                 "function": {
                     "name": "write_file",
                     "description": (
-                        "在项目中创建或修改文件。"
-                        "只有用户明确授权时才允许执行。"
-                        "默认不能覆盖已有文件。"
+                        "创建或修改项目中的文本文件。"
+                        "修改之前会自动备份原文件。"
+                        "默认不允许覆盖已有文件。"
+                        "只有获得用户授权后才能执行。"
                     ),
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "path": {
-                                "type": "string",
-                            },
-                            "content": {
-                                "type": "string",
-                            },
-                            "overwrite": {
-                                "type": "boolean",
-                            },
+                            "path": {"type": "string"},
+                            "content": {"type": "string"},
+                            "overwrite": {"type": "boolean"},
                         },
                         "required": ["path", "content"],
                         "additionalProperties": False,
@@ -101,12 +93,8 @@ class ToolRegistry:
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "query": {
-                                "type": "string",
-                            },
-                            "path": {
-                                "type": "string",
-                            },
+                            "query": {"type": "string"},
+                            "path": {"type": "string"},
                         },
                         "required": ["query"],
                         "additionalProperties": False,
@@ -118,10 +106,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "run_command",
-                    "description": (
-                        "运行白名单中的开发检查命令。"
-                        "仅支持 Python 语法检查、unittest 和 Git 状态检查。"
-                    ),
+                    "description": "运行白名单中的开发检查命令。",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -135,6 +120,45 @@ class ToolRegistry:
                             }
                         },
                         "required": ["command"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_file_diff",
+                    "description": (
+                        "查看文件最近一次修改前后的代码差异。"
+                        "修改文件后应使用这个工具检查实际变化。"
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                        },
+                        "required": ["path"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+
+            {
+                "type": "function",
+                "function": {
+                    "name": "restore_file",
+                    "description": (
+                        "将文件恢复到最近一次修改之前的状态。"
+                        "这是一个会改变文件的操作，"
+                        "只有用户明确要求恢复并获得写入授权后才能执行。"
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                        },
+                        "required": ["path"],
                         "additionalProperties": False,
                     },
                 },
@@ -154,17 +178,11 @@ class ToolRegistry:
         allow_file_writes: bool = False,
     ) -> str:
         """
-        根据 LLM 返回的工具调用请求执行对应函数。
+        根据模型请求执行工具。
 
-        参数：
-            tool_call: 模型生成的工具调用请求
-            allow_file_writes: 当前任务是否允许写入文件
-
-        返回：
-            工具执行结果
+        文件写入和恢复操作需要用户授权。
         """
 
-        # 1. 检查工具调用结构
         if not isinstance(tool_call, dict):
             return "工具调用格式错误"
 
@@ -174,27 +192,27 @@ class ToolRegistry:
             return "工具函数信息格式错误"
 
         tool_name = function_info.get("name")
-
         arguments_text = function_info.get("arguments", "{}")
 
         if not isinstance(tool_name, str):
             return "工具名称无效"
 
-        # 2. 根据工具名称查找 Python 函数
+        # 1. 查找工具函数
         tool_function = self._tools.get(tool_name)
 
         if tool_function is None:
             return f"工具不存在：{tool_name}"
 
-        # 3. 检查文件写入权限
-        if tool_name == "write_file" and not allow_file_writes:
-            return (
-                "文件修改未获得用户授权，"
-                "本次没有执行任何写入操作。"
-                "请先向用户说明修改方案并等待明确授权。"
-            )
+        # 2. 对会修改文件的操作进行权限检查
+        if tool_name in {"write_file", "restore_file"}:
 
-        # 4. 解析模型生成的 JSON 参数
+            if not allow_file_writes:
+                return (
+                    f"{tool_name} 操作未获得用户授权，"
+                    "没有执行任何文件修改。"
+                )
+
+        # 3. 解析模型传来的 JSON 参数
         try:
 
             if isinstance(arguments_text, str):
@@ -212,7 +230,7 @@ class ToolRegistry:
         if not isinstance(arguments, dict):
             return "工具参数必须是 JSON 对象"
 
-        # 5. 执行对应的 Python 函数
+        # 4. 执行对应的 Python 函数
         try:
 
             result = tool_function(**arguments)

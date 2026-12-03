@@ -1,12 +1,20 @@
 
 import os
+import json
+import uuid
+import time
+import difflib
 import subprocess
 import sys
+
 from pathlib import Path
 
 
-# Code Agent 的工作目录：项目根目录
+# Code Agent 的项目根目录
 WORKSPACE_ROOT = Path(__file__).resolve().parents[2]
+
+# 专门保存修改前的文件备份
+BACKUP_ROOT = WORKSPACE_ROOT / ".code_agent_backups"
 
 # 禁止访问的目录
 IGNORED_NAMES = {
@@ -17,6 +25,7 @@ IGNORED_NAMES = {
     ".mypy_cache",
     ".ruff_cache",
     ".ssh",
+    ".code_agent_backups",
 }
 
 SENSITIVE_FILENAMES = {
@@ -40,8 +49,9 @@ MAX_READ_CHARS = 20_000
 MAX_WRITE_CHARS = 50_000
 MAX_SEARCH_FILE_BYTES = 1_000_000
 MAX_SEARCH_RESULTS = 50
+MAX_DIFF_CHARS = 20_000
 
-# 命令输出限制
+# 命令执行限制
 MAX_COMMAND_OUTPUT_CHARS = 12_000
 COMMAND_TIMEOUT = 30
 
@@ -71,9 +81,7 @@ def _is_ignored_name(name: str) -> bool:
 
 def _resolve_workspace_path(path: str) -> Path:
     """
-    将相对路径解析成项目内的绝对路径。
-
-    防止通过 ../ 或符号链接访问项目之外的位置。
+    将相对路径解析为项目内部的绝对路径。
     """
 
     if not isinstance(path, str) or not path.strip():
@@ -91,6 +99,7 @@ def _resolve_workspace_path(path: str) -> Path:
 
     try:
         relative_path = target_path.relative_to(WORKSPACE_ROOT)
+
     except ValueError:
         raise PermissionError(
             "不允许访问项目工作目录之外的位置"
@@ -102,9 +111,105 @@ def _resolve_workspace_path(path: str) -> Path:
     return target_path
 
 
+def _create_backup(target_path: Path) -> str:
+    """
+    在文件修改之前创建备份。
+
+    如果原文件不存在，也会记录原文件不存在的状态，
+    方便后续恢复为创建文件之前的状态。
+    """
+
+    BACKUP_ROOT.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    relative_path = target_path.relative_to(
+        WORKSPACE_ROOT
+    ).as_posix()
+
+    backup_id = uuid.uuid4().hex
+
+    existed_before = target_path.exists()
+
+    if existed_before and not target_path.is_file():
+        raise IsADirectoryError("备份目标必须是普通文件")
+
+    # 如果文件存在，保存原始二进制内容
+    if existed_before:
+
+        backup_file = BACKUP_ROOT / f"{backup_id}.bak"
+
+        backup_file.write_bytes(
+            target_path.read_bytes()
+        )
+
+    # 保存备份信息
+    metadata = {
+        "backup_id": backup_id,
+        "relative_path": relative_path,
+        "existed_before": existed_before,
+        "created_at": time.time_ns(),
+    }
+
+    metadata_file = BACKUP_ROOT / f"{backup_id}.json"
+
+    metadata_file.write_text(
+        json.dumps(metadata, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    return backup_id
+
+
+def _find_latest_backup(target_path: Path):
+    """
+    查找指定文件最近一次修改之前的备份。
+    """
+
+    if not BACKUP_ROOT.is_dir():
+        return None
+
+    relative_path = target_path.relative_to(
+        WORKSPACE_ROOT
+    ).as_posix()
+
+    latest_record = None
+    latest_time = -1
+
+    for metadata_file in BACKUP_ROOT.glob("*.json"):
+
+        try:
+            metadata = json.loads(
+                metadata_file.read_text(encoding="utf-8")
+            )
+
+            if metadata.get("relative_path") != relative_path:
+                continue
+
+            created_at = metadata.get("created_at", 0)
+
+            if not isinstance(created_at, int):
+                continue
+
+            if created_at > latest_time:
+
+                latest_time = created_at
+
+                latest_record = (
+                    metadata_file,
+                    metadata,
+                )
+
+        except (OSError, ValueError, TypeError):
+            continue
+
+    return latest_record
+
+
 def list_files(path: str = ".") -> str:
     """
-    列出项目工作目录中的文件和文件夹。
+    列出项目目录中的文件和文件夹。
     """
 
     target_path = _resolve_workspace_path(path)
@@ -126,6 +231,7 @@ def list_files(path: str = ".") -> str:
             _resolve_workspace_path(
                 str(item.relative_to(WORKSPACE_ROOT))
             )
+
         except (ValueError, PermissionError):
             continue
 
@@ -144,10 +250,15 @@ def list_files(path: str = ".") -> str:
 
     entries = entries[:100]
 
-    result = [f"目录：{path}", "文件列表："]
+    result = [
+        f"目录：{path}",
+        "文件列表：",
+    ]
 
     for item in entries:
+
         name = item.name + "/" if item.is_dir() else item.name
+
         result.append(f"- {name}")
 
     return "\n".join(result)
@@ -170,13 +281,17 @@ def read_file(path: str) -> str:
         raise ValueError("文件太大，暂不支持读取")
 
     try:
-        content = target_path.read_text(encoding="utf-8")
+        content = target_path.read_text(
+            encoding="utf-8"
+        )
+
     except UnicodeDecodeError as exc:
         raise ValueError(
             "当前只支持读取 UTF-8 文本文件"
         ) from exc
 
     if len(content) > MAX_READ_CHARS:
+
         content = (
             content[:MAX_READ_CHARS]
             + "\n\n[文件内容过长，已截断]"
@@ -193,7 +308,7 @@ def write_file(
     """
     创建或修改项目中的文本文件。
 
-    默认不覆盖已有文件。
+    修改之前自动创建备份。
     """
 
     if not isinstance(content, str):
@@ -220,15 +335,22 @@ def write_file(
         if not overwrite:
             raise FileExistsError(
                 f"文件已经存在：{path}。"
-                "如需覆盖，请明确设置 overwrite=true"
+                "如需覆盖，请设置 overwrite=True"
             )
 
+    # 1. 修改之前自动备份
+    backup_id = _create_backup(target_path)
+
+    # 2. 执行实际写入
     target_path.write_text(
         content,
         encoding="utf-8",
     )
 
-    return f"文件写入成功：{path}"
+    return (
+        f"文件写入成功：{path}\n"
+        f"备份编号：{backup_id}"
+    )
 
 
 def search_files(
@@ -236,7 +358,7 @@ def search_files(
     path: str = ".",
 ) -> str:
     """
-    在项目文本文件中搜索指定内容。
+    在项目文本文件中搜索关键词。
     """
 
     if not isinstance(query, str) or not query.strip():
@@ -248,13 +370,15 @@ def search_files(
         raise NotADirectoryError(f"目标不是目录：{path}")
 
     query = query.casefold()
+
     results = []
 
     for current_root, dirs, files in os.walk(target_path):
 
         dirs[:] = sorted(
             [
-                name for name in dirs
+                name
+                for name in dirs
                 if not _is_ignored_name(name)
             ]
         )
@@ -282,7 +406,10 @@ def search_files(
                     encoding="utf-8",
                 ) as file:
 
-                    for line_number, line in enumerate(file, start=1):
+                    for line_number, line in enumerate(
+                        file,
+                        start=1,
+                    ):
 
                         if query in line.casefold():
 
@@ -321,17 +448,132 @@ def search_files(
     return output
 
 
+def get_file_diff(path: str) -> str:
+    """
+    对比文件最近一次备份和当前版本之间的差异。
+    """
+
+    target_path = _resolve_workspace_path(path)
+
+    if not target_path.exists() or not target_path.is_file():
+        raise FileNotFoundError(f"文件不存在：{path}")
+
+    latest_backup = _find_latest_backup(target_path)
+
+    if latest_backup is None:
+        return f"没有找到该文件的历史备份：{path}"
+
+    metadata_file, metadata = latest_backup
+
+    backup_id = metadata_file.stem
+
+    if metadata.get("existed_before"):
+
+        backup_file = BACKUP_ROOT / f"{backup_id}.bak"
+
+        if not backup_file.is_file():
+            raise FileNotFoundError("原始文件备份不存在")
+
+        try:
+            old_content = backup_file.read_text(
+                encoding="utf-8"
+            )
+
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                "暂不支持对比非 UTF-8 文本文件"
+            ) from exc
+
+    else:
+        # 这是一个新建文件，原始内容视为空
+        old_content = ""
+
+    new_content = target_path.read_text(
+        encoding="utf-8"
+    )
+
+    relative_path = target_path.relative_to(
+        WORKSPACE_ROOT
+    ).as_posix()
+
+    diff_lines = list(
+        difflib.unified_diff(
+            old_content.splitlines(keepends=True),
+            new_content.splitlines(keepends=True),
+            fromfile=f"before/{relative_path}",
+            tofile=f"after/{relative_path}",
+        )
+    )
+
+    if not diff_lines:
+        return f"文件没有发生变化：{path}"
+
+    diff = "".join(diff_lines)
+
+    return (
+        f"文件：{relative_path}\n"
+        f"最近一次备份编号：{backup_id}\n\n"
+        f"差异内容：\n{diff[:MAX_DIFF_CHARS]}"
+    )
+
+
+def restore_file(path: str) -> str:
+    """
+    恢复指定文件到最近一次修改之前的状态。
+    """
+
+    target_path = _resolve_workspace_path(path)
+
+    latest_backup = _find_latest_backup(target_path)
+
+    if latest_backup is None:
+        raise FileNotFoundError(
+            f"没有找到可以恢复的备份：{path}"
+        )
+
+    metadata_file, metadata = latest_backup
+
+    backup_id = metadata_file.stem
+
+    existed_before = metadata.get("existed_before")
+
+    if not isinstance(existed_before, bool):
+        raise ValueError("备份记录格式不正确")
+
+    if existed_before:
+
+        backup_file = BACKUP_ROOT / f"{backup_id}.bak"
+
+        if not backup_file.is_file():
+            raise FileNotFoundError("原始文件备份不存在")
+
+        # 恢复原始二进制内容
+        original_content = backup_file.read_bytes()
+
+        target_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        target_path.write_bytes(original_content)
+
+        return f"文件已恢复到修改前的版本：{path}"
+
+    # 如果原文件在修改前不存在，
+    # 说明这次操作是创建文件，恢复时应删除该文件。
+    if target_path.exists():
+
+        if not target_path.is_file():
+            raise IsADirectoryError("恢复目标不是普通文件")
+
+        target_path.unlink()
+
+    return f"文件已恢复到创建前的状态：{path}"
+
+
 def run_command(command: str) -> str:
     """
     执行白名单中的开发检查命令。
-
-    暂时不支持任意 Shell 命令。
-
-    参数：
-        command: 允许执行的命令字符串。
-
-    返回：
-        命令、退出码、标准输出和错误输出。
     """
 
     if not isinstance(command, str):
@@ -339,7 +581,6 @@ def run_command(command: str) -> str:
 
     command = command.strip()
 
-    # 使用固定命令映射，禁止模型自行拼接任意命令
     allowed_commands = {
         "python -m compileall -q src": [
             sys.executable,
@@ -373,6 +614,7 @@ def run_command(command: str) -> str:
         )
 
     try:
+
         result = subprocess.run(
             command_args,
             cwd=WORKSPACE_ROOT,
@@ -390,12 +632,11 @@ def run_command(command: str) -> str:
         )
 
     except FileNotFoundError as exc:
-        return f"命令执行失败，找不到可执行程序：{exc}"
+        return f"命令执行失败：{exc}"
 
     stdout = result.stdout or ""
     stderr = result.stderr or ""
 
-    # 控制返回给 LLM 的输出长度
     if len(stdout) > MAX_COMMAND_OUTPUT_CHARS:
         stdout = (
             stdout[:MAX_COMMAND_OUTPUT_CHARS]

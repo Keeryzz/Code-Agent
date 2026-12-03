@@ -5,138 +5,92 @@
 
 ## 1. 文件作用
 
-tools.py 存放 Code Agent 可以实际执行的 Python 工具函数。
+tools.py 存放 Code Agent 可以真正执行的 Python 工具。
 
-目前支持：
+目前包括：
 
-| 工具 | 作用 |
-|---|---|
-| list_files | 查看项目目录 |
-| read_file | 读取文本文件 |
-| write_file | 创建或修改文件 |
-| search_files | 搜索文件内容 |
-| run_command | 执行允许的开发检查命令 |
+- list_files：查看目录
+- read_file：读取文件
+- write_file：创建或修改文件
+- search_files：搜索内容
+- run_command：执行白名单命令
+- get_file_diff：查看修改差异
+- restore_file：恢复文件
 
-## 2. 文件操作工具
+## 2. 文件备份机制
 
-### _resolve_workspace_path()
-
-负责将相对路径转换成项目内部绝对路径，并进行路径安全检查。
-
-### list_files()
-
-列出指定目录中的文件和文件夹。
-
-### read_file()
-
-读取 UTF-8 文本文件。
-
-### write_file()
-
-创建或修改文件，默认不覆盖已有文件。
-
-### search_files()
-
-使用 os.walk() 递归搜索文本文件。
-
-## 3. 命令执行工具：run_command()
-
-函数定义：
+### BACKUP_ROOT
 
 ```python
-def run_command(command: str) -> str:
+BACKUP_ROOT = WORKSPACE_ROOT / ".code_agent_backups"
 ```
 
-输入：
-- command：需要执行的白名单命令。
+指定本地备份目录。
 
-输出：
-- 命令名称
-- 执行状态
-- 退出码
-- 标准输出 stdout
-- 标准错误 stderr
+### _create_backup()
 
-## 4. 核心代码解析
+每次执行 write_file 前，保存原始文件内容。
 
-### subprocess.run()
+备份分成两部分：
 
-使用 Python 创建子进程并执行外部程序。
+- .bak：原文件内容
+- .json：备份编号、文件路径、创建时间及原文件是否存在
 
-### sys.executable
+如果修改前文件不存在，也会创建元数据记录。
 
-获取当前 Python 解释器路径。
+这样恢复操作就能知道应该还原原始内容，还是删除新创建的文件。
 
-这样可以确保命令使用当前虚拟环境中的 Python。
+## 3. 差异对比：get_file_diff()
 
-### cwd
+使用 Python 标准库 difflib。
 
-指定命令执行目录，本项目固定为工作区根目录。
+### unified_diff()
 
-### capture_output
+比较备份版本与当前文件。
 
-捕获标准输出和标准错误。
+- -：删除的内容
+- +：新增的内容
+- 无标记：未发生变化的上下文
 
-### timeout
+目前只比较该文件最近一次修改前后的差异。
 
-限制最长运行时间，防止进程无限运行。
+## 4. 文件恢复：restore_file()
 
-### shell=False
+查找目标文件最近一次备份。
 
-不通过 Shell 解析模型提供的字符串，降低 Shell 命令注入风险。
+如果原文件存在，就将原始内容写回。
 
-### returncode
+如果原文件原本不存在，就删除此次创建的新文件。
 
-表示命令退出状态，通常 0 表示成功。
+## 5. 重要 Python 知识
 
-## 5. 命令白名单
-
-当前只允许：
-
-```text
-python -m compileall -q src
-python -m unittest discover
-git status --short
-```
-
-拒绝其他命令。
-
-这是第一版受限执行机制，并不是完整的操作系统沙箱。
-
-## 6. 执行流程
-
-```text
-模型请求 run_command
-       ↓
-检查命令是否在白名单中
-       ↓
-subprocess.run()
-       ↓
-获取执行结果
-       ↓
-整理 stdout、stderr、returncode
-       ↓
-返回 Tool Registry
-```
-
-## 7. 涉及的 Python 知识
-
-- subprocess
-- sys.executable
-- Path
-- 子进程
-- 标准输出和标准错误
-- 退出码
-- 超时控制
-- 字典映射
+- pathlib.Path
+- 文件二进制读写
+- json
+- uuid
+- time.time_ns()
+- difflib.unified_diff()
+- Path.glob()
+- Path.unlink()
 - 异常处理
 
-## 8. 安全限制
+## 6. 安全设计
 
-- 只执行固定白名单命令。
-- 不开放任意 Shell。
-- 固定工作目录。
-- 设置命令超时时间。
-- 限制输出长度。
+- 备份目录不会通过工具暴露给 LLM。
+- 文件访问限制在工作区内。
+- 写入前必须先备份。
+- 写入默认不覆盖已有文件。
+- 恢复操作需要授权。
+- 文件差异输出有长度上限。
 
-注意：unittest 会执行项目测试代码，因此白名单并不等于完整沙箱。
+## 7. 当前局限性
+
+目前只保留每次写入前的本地备份。
+
+还没有实现：
+
+- 历史备份版本选择
+- 多文件事务式恢复
+- 备份自动清理
+- 文件修改的原子事务
+- 二进制文件差异预览

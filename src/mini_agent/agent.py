@@ -5,6 +5,10 @@ from mini_agent.planner import Planner
 from mini_agent.task_manager import TaskManager
 from mini_agent.task_storage import TaskStorage
 
+from mini_agent.project_analyzer import ProjectAnalyzer
+from mini_agent.code_search import CodeSearch
+from mini_agent.codebase_context import CodebaseContext
+
 
 SYSTEM_PROMPT = """
 你是一个专业、严谨的 Code Agent。
@@ -19,27 +23,6 @@ SYSTEM_PROMPT = """
 6. get_file_diff：查看文件最近一次修改前后的差异。
 7. restore_file：将文件恢复到最近一次修改之前的状态。
 
-你的代码分析与修复工作流程：
-
-第一步：了解代码。
-需要分析某个文件时，优先使用 read_file，
-必要时使用 list_files 和 search_files。
-
-第二步：检查问题。
-根据用户要求使用 run_command 运行允许的语法检查或测试命令。
-
-第三步：分析错误。
-根据真实执行结果和代码内容定位原因，不要凭空猜测。
-
-第四步：修改代码。
-只有当前请求明确获得文件写入授权时，才能使用 write_file。
-
-第五步：检查修改。
-修改后使用 get_file_diff 检查实际差异。
-
-第六步：验证修改。
-根据真实工具输出判断检查是否通过。
-
 工作原则：
 
 - 不要假装执行了没有执行的操作。
@@ -50,6 +33,8 @@ SYSTEM_PROMPT = """
 - 不要访问密钥、环境变量或其他敏感文件。
 - 只有用户明确要求恢复时，才能使用 restore_file。
 - 必须根据工具实际返回的结果回答用户。
+- 项目上下文和代码搜索结果只是导航线索，不是完整源代码。
+- 修改前必须使用 read_file 读取目标文件，不能只依赖静态分析摘要。
 """.strip()
 
 
@@ -60,11 +45,9 @@ SYSTEM_PROMPT = """
 MAX_HISTORY_TURNS = 15
 MAX_AGENT_STEPS = 20
 
-# 自主修复最多追加 3 次
 MAX_REPAIR_ATTEMPTS = 3
 MAX_REPAIR_OUTPUT_CHARS = 12000
 
-# 一个任务最多自动重新规划 2 次
 MAX_TASK_REPLANS = 2
 
 REPAIR_CHECK_COMMANDS = (
@@ -80,7 +63,7 @@ class Agent:
         task_storage: TaskStorage | None = None,
     ):
 
-        # 1. 初始化对话历史
+        # 1. 对话历史
         self.messages = [
             {
                 "role": "system",
@@ -88,15 +71,86 @@ class Agent:
             }
         ]
 
-        # 2. 初始化工具注册表
+        # 2. 工具系统
         self.tool_registry = ToolRegistry()
 
-        # 3. 初始化 Planner
+        # 3. 任务规划模块
         self.planner = Planner()
 
-        # 4. 初始化 TaskManager 和 TaskStorage
+        # 4. 任务状态与持久化
         self.task_manager = TaskManager(
             storage=task_storage
+        )
+
+        # 5. 项目分析模块
+        self.project_analyzer = ProjectAnalyzer()
+
+        # 6. 代码搜索模块
+        self.code_search = CodeSearch(
+            root=self.project_analyzer.root
+        )
+
+        # 7. 项目上下文构建模块
+        self.codebase_context = CodebaseContext(
+            analyzer=self.project_analyzer,
+            code_search=self.code_search,
+        )
+
+    # =========================
+    # 项目理解与代码搜索
+    # =========================
+
+    def analyze_project(self) -> dict:
+        """
+        分析当前项目结构。
+
+        返回：
+            项目文件、Python 模块、类、函数、
+            导入关系和解析错误。
+        """
+
+        return self.project_analyzer.analyze()
+
+    def search_code(
+        self,
+        query: str,
+        path: str | None = None,
+        max_results: int = 20,
+    ) -> list[dict]:
+        """按关键词搜索项目文本文件。"""
+
+        return self.code_search.search(
+            query=query,
+            path=path,
+            max_results=max_results,
+        )
+
+    def search_symbols(
+        self,
+        name: str,
+        path: str | None = None,
+        max_results: int = 20,
+    ) -> list[dict]:
+        """通过 AST 查找类、函数和方法定义。"""
+
+        return self.code_search.search_symbols(
+            name=name,
+            path=path,
+            max_results=max_results,
+        )
+
+    def build_code_context(
+        self,
+        query: str,
+        max_chars: int = 12000,
+        max_results: int = 8,
+    ) -> str:
+        """根据任务描述生成项目上下文。"""
+
+        return self.codebase_context.build_context(
+            query=query,
+            max_chars=max_chars,
+            max_results=max_results,
         )
 
     # =========================
@@ -104,7 +158,7 @@ class Agent:
     # =========================
 
     def _get_recent_turn_messages(self) -> list[dict]:
-        """按完整用户对话轮次保留最近的上下文。"""
+        """按照完整用户对话轮次保留最近的上下文。"""
 
         turns = []
         current_turn = []
@@ -136,7 +190,7 @@ class Agent:
         self,
         allow_file_writes: bool = False,
     ) -> list[dict]:
-        """构造当前请求的系统消息、权限说明和近期对话。"""
+        """构造当前请求的消息和权限说明。"""
 
         system_message = dict(self.messages[0])
 
@@ -155,11 +209,12 @@ class Agent:
             permission_note = """
 当前请求没有获得文件写入授权。
 可以读取、分析、搜索和检查代码，
-也可以向用户提出具体修改方案。
 禁止调用 write_file 修改任何文件。
 """
 
-        system_message["content"] += "\n\n" + permission_note
+        system_message["content"] += (
+            "\n\n" + permission_note
+        )
 
         return [
             system_message,
@@ -186,12 +241,16 @@ class Agent:
         """执行一次普通 Agent 任务，必要时循环调用工具。"""
 
         if not isinstance(user_input, str):
-            raise TypeError("user_input 必须是字符串")
+            raise TypeError(
+                "user_input 必须是字符串"
+            )
 
         user_input = user_input.strip()
 
         if not user_input:
-            raise ValueError("用户输入不能为空")
+            raise ValueError(
+                "用户输入不能为空"
+            )
 
         if not isinstance(allow_file_writes, bool):
             raise TypeError(
@@ -231,7 +290,9 @@ class Agent:
 
                 self.messages.append(assistant_message)
 
-                tool_calls = assistant_message.get("tool_calls") or []
+                tool_calls = (
+                    assistant_message.get("tool_calls") or []
+                )
 
                 if tool_calls:
 
@@ -257,7 +318,9 @@ class Agent:
                             allow_file_writes=allow_file_writes,
                         )
 
-                        print("[Agent] 工具处理完成")
+                        print(
+                            "[Agent] 工具处理完成"
+                        )
 
                         self.messages.append({
                             "role": "tool",
@@ -268,11 +331,13 @@ class Agent:
                     continue
 
                 if finish_reason == "tool_calls":
+
                     raise RuntimeError(
                         "模型标记了工具调用，但没有返回工具列表"
                     )
 
                 if finish_reason != "stop":
+
                     raise RuntimeError(
                         f"模型没有正常完成回答：{finish_reason}"
                     )
@@ -280,6 +345,7 @@ class Agent:
                 response = assistant_message.get("content")
 
                 if not isinstance(response, str):
+
                     raise RuntimeError(
                         "模型没有返回有效的文本回答"
                     )
@@ -294,7 +360,7 @@ class Agent:
 
         except Exception:
 
-            # 发生异常时，回滚当前对话产生的消息。
+            # 回滚本次请求产生的消息历史
             del self.messages[original_history_length:]
 
             raise
@@ -304,9 +370,9 @@ class Agent:
     # =========================
 
     def _run_repair_checks(self) -> list[dict]:
-        """通过 ToolRegistry 执行固定的语法和单元测试命令。"""
+        """执行固定的语法和单元测试命令。"""
 
-        check_results = []
+        checks = []
 
         for command in REPAIR_CHECK_COMMANDS:
 
@@ -327,18 +393,19 @@ class Agent:
                 for line in result.splitlines()
             )
 
-            check_results.append({
+            checks.append({
                 "command": command,
                 "passed": passed,
                 "output": result,
             })
 
-        return check_results
+        return checks
 
     @staticmethod
     def _all_checks_passed(
         check_results: list[dict],
     ) -> bool:
+
         return bool(check_results) and all(
             item.get("passed") is True
             for item in check_results
@@ -351,17 +418,23 @@ class Agent:
         max_attempts: int,
         check_results: list[dict],
     ) -> str:
+
         details = []
 
         for item in check_results:
 
             status = (
-                "通过" if item.get("passed") else "失败"
+                "通过"
+                if item.get("passed")
+                else "失败"
             )
 
-            output = str(item.get("output", ""))
+            output = str(
+                item.get("output", "")
+            )
 
             if len(output) > MAX_REPAIR_OUTPUT_CHARS:
+
                 output = (
                     output[:MAX_REPAIR_OUTPUT_CHARS]
                     + "\n[输出已截断]"
@@ -381,43 +454,20 @@ class Agent:
 
 {user_request}
 
-刚才的自动检查没有全部通过，真实结果如下：
+自动检查结果：
 
 {chr(10).join(details)}
 
 请根据失败输出定位错误，先读取相关代码，再只修改必要文件。
 
-当前任务已获得文件写入授权。
-修改后请使用 get_file_diff 检查差异。
+当前任务已经获得文件写入授权。
+修改后使用 get_file_diff 检查差异。
 
 不要通过删除或弱化测试来制造通过结果。
 不要声称尚未验证的修改已经成功。
 
 请实际尝试修复，下一轮会重新运行检查。
 """.strip()
-
-    @staticmethod
-    def _format_check_summary(
-        check_results: list[dict],
-    ) -> str:
-        lines = []
-
-        for item in check_results:
-
-            status = (
-                "通过" if item.get("passed") else "未通过"
-            )
-
-            lines.append(
-                f"- {item.get('command')}：{status}"
-            )
-
-            if not item.get("passed"):
-                lines.append(
-                    str(item.get("output", ""))
-                )
-
-        return "\n".join(lines)
 
     def repair_code(
         self,
@@ -431,7 +481,9 @@ class Agent:
             not isinstance(user_request, str)
             or not user_request.strip()
         ):
-            raise ValueError("代码修复任务不能为空")
+            raise ValueError(
+                "代码修复任务不能为空"
+            )
 
         if not isinstance(allow_file_writes, bool):
             raise TypeError(
@@ -452,37 +504,28 @@ class Agent:
             )
 
         if not 0 <= max_repair_attempts <= MAX_REPAIR_ATTEMPTS:
+
             raise ValueError(
                 f"max_repair_attempts 必须在 0 到 "
                 f"{MAX_REPAIR_ATTEMPTS} 之间"
             )
 
-        initial_prompt = f"""
-请完成下面的代码修改任务：
-
-{user_request.strip()}
-
-执行要求：
-修改前先读取并理解相关代码；
-只修改必要文件；
-修改后检查 Diff。
-
-系统会自动运行语法检查和单元测试，
-失败时会将真实错误反馈给你继续修复。
-""".strip()
-
         initial_response = self.chat(
-            initial_prompt,
+            (
+                "请完成下面的代码修改任务：\n"
+                f"{user_request.strip()}\n"
+                "修改前先读取代码，修改后检查 Diff。"
+            ),
             allow_file_writes=True,
         )
 
-        check_results = self._run_repair_checks()
+        checks = self._run_repair_checks()
 
         repair_attempts = 0
         repair_notes = []
 
         while (
-            not self._all_checks_passed(check_results)
+            not self._all_checks_passed(checks)
             and repair_attempts < max_repair_attempts
         ):
 
@@ -490,10 +533,10 @@ class Agent:
 
             repair_response = self.chat(
                 self._build_repair_prompt(
-                    user_request=user_request,
-                    attempt_number=repair_attempts,
-                    max_attempts=max_repair_attempts,
-                    check_results=check_results,
+                    user_request,
+                    repair_attempts,
+                    max_repair_attempts,
+                    checks,
                 ),
                 allow_file_writes=True,
             )
@@ -503,19 +546,23 @@ class Agent:
                 f"{repair_response}"
             )
 
-            check_results = self._run_repair_checks()
+            checks = self._run_repair_checks()
 
-        passed = self._all_checks_passed(check_results)
+        passed = self._all_checks_passed(checks)
 
         lines = [
             f"自主代码修复结果：{'通过' if passed else '未通过'}",
-            f"追加修复次数：{repair_attempts}/{max_repair_attempts}",
+            (
+                f"追加修复次数："
+                f"{repair_attempts}/{max_repair_attempts}"
+            ),
             "",
             "初次任务执行结果：",
             initial_response,
         ]
 
         if repair_notes:
+
             lines.extend([
                 "",
                 "修复过程：",
@@ -525,31 +572,44 @@ class Agent:
         lines.extend([
             "",
             "最终检查结果：",
-            self._format_check_summary(check_results),
         ])
 
+        for item in checks:
+
+            lines.append(
+                f"- {item['command']}："
+                f"{'通过' if item['passed'] else '未通过'}"
+            )
+
+            if not item["passed"]:
+                lines.append(
+                    str(item["output"])
+                )
+
         if not passed:
-            lines.extend([
-                "",
-                "修复循环已停止。请检查错误信息和文件 Diff，"
-                "再决定是否人工处理或恢复文件。",
-            ])
+
+            lines.append(
+                "修复循环已停止，请检查错误信息和文件 Diff。"
+            )
 
         else:
-            lines.extend([
-                "",
+
+            lines.append(
                 "所有配置的检查命令均返回成功；"
-                "仍需结合实际需求进行人工验收。",
-            ])
+                "仍需结合实际需求进行人工验收。"
+            )
 
         return "\n".join(lines)
 
     # =========================
-    # 持久化任务执行与恢复
+    # 持久化任务执行与动态重新规划
     # =========================
 
     @staticmethod
-    def _validate_max_replans(max_replans: int) -> None:
+    def _validate_max_replans(
+        max_replans: int,
+    ) -> None:
+
         if (
             isinstance(max_replans, bool)
             or not isinstance(max_replans, int)
@@ -559,6 +619,7 @@ class Agent:
             )
 
         if not 0 <= max_replans <= MAX_TASK_REPLANS:
+
             raise ValueError(
                 f"max_replans 必须在 0 到 "
                 f"{MAX_TASK_REPLANS} 之间"
@@ -569,34 +630,33 @@ class Agent:
         user_request: str,
         task_state: dict,
         step: dict,
+        project_context: str,
     ) -> str:
-        """为当前任务步骤构造专用的执行提示词。"""
+        """将当前步骤和相关项目代码上下文组合成执行任务。"""
 
         resume_note = ""
 
         if step.get("resume_check_required"):
 
             resume_note = """
-特别注意：该步骤此前曾在程序中断或执行失败后恢复。
+该步骤曾经在程序中断或失败后恢复。
 
 请先读取并检查当前项目文件和实际状态，
 判断此前的操作是否已经部分或全部生效。
 
-如果目标已经达到，不要重复执行可能产生副作用的操作；
-如果尚未完成，再继续完成剩余工作。
-"""
+如果目标已经达到，不要重复执行可能产生副作用的操作。
+""".strip()
 
         previous_error = step.get("previous_error")
 
         error_note = (
-            f"此前记录的错误：{previous_error}\n"
+            f"此前记录的错误：{previous_error}"
             if previous_error
             else ""
         )
 
         return f"""
 你正在执行一个已经持久化的任务计划。
-
 请只处理当前步骤，不要擅自跳到其他步骤。
 
 用户原始任务：
@@ -615,7 +675,7 @@ class Agent:
 
 {step['number']} / {task_state['total_steps']}
 
-当前步骤描述：
+步骤描述：
 
 {step['description']}
 
@@ -627,7 +687,12 @@ class Agent:
 
 {resume_note}
 
+以下是自动生成的项目上下文，仅用于定位代码：
+
+{project_context}
+
 请根据现有代码和工具完成当前步骤。
+修改前使用 read_file 读取目标文件。
 完成后如实说明执行结果。
 如果无法完成，说明实际原因，不要假装成功。
 """.strip()
@@ -672,11 +737,29 @@ class Agent:
 
             try:
 
+                # 每个步骤开始前重新构建上下文，
+                # 使后续步骤能看到之前修改后的项目结构。
+                context_query = (
+                    f"{state.get('user_request', '')}\n"
+                    f"{step['description']}\n"
+                    f"{step['expected_result']}"
+                )
+
+                project_context = self.build_code_context(
+                    context_query,
+                    max_chars=8000,
+                    max_results=6,
+                )
+
                 step_result = self.chat(
                     self._build_task_step_prompt(
-                        user_request=state.get("user_request", ""),
+                        user_request=state.get(
+                            "user_request",
+                            "",
+                        ),
                         task_state=state,
                         step=step,
+                        project_context=project_context,
                     ),
                     allow_file_writes=allow_file_writes,
                 )
@@ -688,7 +771,7 @@ class Agent:
 
                 print(
                     f"[Task] 第 {step_number} 步"
-                    f"已记录为 completed"
+                    "已记录为 completed"
                 )
 
             except Exception as exc:
@@ -713,15 +796,27 @@ class Agent:
                 try:
 
                     print(
-                        "[Planner] 正在根据失败原因重新规划剩余任务"
+                        "[Planner] 正在根据失败原因"
+                        "重新规划剩余任务"
+                    )
+
+                    replan_context = self.build_code_context(
+                        (
+                            f"{failed_state.get('user_request', '')}\n"
+                            f"{error_message}"
+                        ),
+                        max_chars=8000,
+                        max_results=6,
                     )
 
                     new_plan = self.planner.replan_task(
                         user_request=failed_state.get(
-                            "user_request", ""
+                            "user_request",
+                            "",
                         ),
                         current_task_state=failed_state,
                         failure_reason=error_message,
+                        project_context=replan_context,
                     )
 
                     self.task_manager.apply_replan(
@@ -774,13 +869,15 @@ class Agent:
         lines = [
             f"任务 ID：{state['task_id']}",
             f"任务目标：{state['goal']}",
-            f"任务状态：{status_labels.get(state['status'], state['status'])}",
+            (
+                f"任务状态："
+                f"{status_labels.get(state['status'], state['status'])}"
+            ),
             f"计划版本：{state['plan_version']}",
             f"重新规划次数（本次运行）：{replan_count}",
-            f"完成步骤：{state['completed_steps']}/{state['total_steps']}",
             (
-                f"Agent 已完成 {state['completed_steps']}/"
-                f"{state['total_steps']} 个步骤的交互执行。"
+                f"完成步骤：{state['completed_steps']}/"
+                f"{state['total_steps']}"
             ),
             "",
             "步骤状态：",
@@ -793,20 +890,10 @@ class Agent:
                 step["status"],
             )
 
-            if step["status"] == "failed":
-
-                lines.append(
-                    f"[失败] 第 {step['number']}/"
-                    f"{state['total_steps']} 步："
-                    f"{step['description']}"
-                )
-
-            else:
-
-                lines.append(
-                    f"{step['number']}. [{status}] "
-                    f"{step['description']}"
-                )
+            lines.append(
+                f"{step['number']}. [{status}] "
+                f"{step['description']}"
+            )
 
             if step.get("error"):
                 lines.append(
@@ -817,29 +904,6 @@ class Agent:
                 lines.append(
                     f"   执行结果：{step['result']}"
                 )
-
-        if state.get("replan_history"):
-
-            lines.append("\n重新规划记录：")
-
-            for index, event in enumerate(
-                state["replan_history"],
-                start=1,
-            ):
-
-                if event.get("replan_failed"):
-
-                    lines.append(
-                        f"{index}. 重新规划失败："
-                        f"{event.get('error')}"
-                    )
-
-                else:
-
-                    lines.append(
-                        f"{index}. "
-                        f"{event.get('reason', '根据执行情况调整计划')}"
-                    )
 
         lines.append(
             "\n说明：completed 表示 Agent 正常返回了该步骤的执行结果，"
@@ -854,13 +918,15 @@ class Agent:
         allow_file_writes: bool = False,
         max_replans: int = MAX_TASK_REPLANS,
     ) -> str:
-        """生成计划、保存任务，并执行；失败时可动态重新规划。"""
+        """分析项目、生成计划、保存任务并执行。"""
 
         if (
             not isinstance(user_input, str)
             or not user_input.strip()
         ):
-            raise ValueError("用户任务不能为空")
+            raise ValueError(
+                "用户任务不能为空"
+            )
 
         if not isinstance(allow_file_writes, bool):
             raise TypeError(
@@ -869,12 +935,28 @@ class Agent:
 
         self._validate_max_replans(max_replans)
 
-        print("\n[Planner] 正在分析任务并生成计划")
-
-        plan = self.planner.create_plan(
-            user_input.strip()
+        # 1. 分析项目，并构建当前任务的上下文
+        print(
+            "\n[ProjectAnalyzer] 正在分析项目结构"
         )
 
+        project_context = self.build_code_context(
+            user_input.strip(),
+            max_chars=12000,
+            max_results=8,
+        )
+
+        # 2. Planner 结合项目上下文制定计划
+        print(
+            "[Planner] 正在结合项目上下文生成任务计划"
+        )
+
+        plan = self.planner.create_plan(
+            user_input.strip(),
+            project_context=project_context,
+        )
+
+        # 3. 创建并保存任务
         state = self.task_manager.create_task(
             plan,
             user_request=user_input.strip(),
@@ -892,6 +974,7 @@ class Agent:
                 f"{step['description']}"
             )
 
+        # 4. 执行任务步骤
         return self._execute_pending_task_steps(
             allow_file_writes=allow_file_writes,
             max_replans=max_replans,
@@ -903,12 +986,7 @@ class Agent:
         allow_file_writes: bool = False,
         max_replans: int = MAX_TASK_REPLANS,
     ) -> str:
-        """
-        加载历史任务并继续未完成步骤。
-
-        恢复任务时必须重新确认文件写入权限，
-        不沿用上一次运行时的授权。
-        """
+        """加载历史任务并恢复未完成步骤。"""
 
         if not isinstance(allow_file_writes, bool):
             raise TypeError(
@@ -927,6 +1005,8 @@ class Agent:
         if state["status"] == "completed":
             return self._format_task_report()
 
+        # 恢复前先标记中断或失败步骤，
+        # 并要求执行 Agent 核验当前项目现场。
         self.task_manager.prepare_resume()
 
         print(

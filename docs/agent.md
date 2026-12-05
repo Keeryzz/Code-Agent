@@ -5,91 +5,118 @@
 
 ## 1. 文件作用
 
-Agent 是项目的核心控制模块，负责组织 LLM、工具、Planner、TaskManager 和 TaskStorage 协作完成用户任务。
+Agent 是项目的核心控制模块。
 
-## 2. 主要入口
+它负责接收用户任务、调用 LLM、管理工具调用，并协调 Planner、TaskManager、TaskStorage、ProjectAnalyzer、CodeSearch 和 CodebaseContext 完成任务。
 
-### chat()
+## 2. 当前主要能力
 
-普通 Agent Loop。
+- 多轮对话和上下文管理
+- Agent Loop 和 Tool Calling
+- 文件读写、文件搜索
+- 白名单命令执行
+- 文件写入授权
+- 文件备份、Diff 和恢复
+- 自主代码修复循环
+- Planner 任务规划
+- TaskManager 状态管理
+- TaskStorage 任务持久化
+- 任务恢复和动态重新规划
+- 项目结构分析
+- 关键词和 AST 符号搜索
+- 项目上下文构建
 
-调用 LLM，根据返回的 Tool Calling 请求执行工具，并把工具结果放回对话上下文，直到模型返回最终文本或达到最大调用轮数。
+## 3. 项目理解接口
 
-### repair_code()
+### analyze_project()
 
-执行自主代码修复循环：
+调用 ProjectAnalyzer，返回项目文件、Python 模块、类、函数、导入关系和解析错误。
 
-先完成初次修改，再运行固定检查命令；如果检查失败，将真实输出反馈给 LLM，最多追加修复 3 次。
+### search_code()
 
-### plan_and_execute()
+调用 CodeSearch.search()，根据关键词查找代码文本。
 
-调用 Planner 创建计划，TaskManager 创建并持久化任务，然后逐步执行计划。
+### search_symbols()
 
-执行异常时触发动态重新规划。
+调用 CodeSearch.search_symbols()，通过 AST 查找类、函数和方法定义。
 
-### resume_task()
+### build_code_context()
 
-根据 task_id 从本地 JSON 加载任务。
+调用 CodebaseContext，将项目结构和相关代码搜索结果组合成有限长度的文本。
 
-若发现程序在步骤执行中中断，会将该步骤改为 interrupted；恢复前将其重新设为 pending，并要求 LLM 先检查当前文件状态，避免重复修改。
-
-恢复任务时不会继承此前的文件写入授权。调用者必须重新传入 allow_file_writes=True 才允许恢复后修改文件。
-
-### list_tasks() / get_task_state()
-
-分别列出本地历史任务摘要和读取当前 Agent 对象加载的任务状态。
-
-## 3. 任务生命周期
+## 4. 三个项目理解模块的关系
 
 ```text
-用户任务
+Agent
   ↓
-Planner.create_plan()
+CodebaseContext
+  ├── ProjectAnalyzer
+  │      └── 项目文件和 AST 结构
+  │
+  └── CodeSearch
+         ├── 关键词搜索
+         └── 符号搜索
   ↓
-TaskManager.create_task()
-  ↓ 保存 JSON
-Agent 逐步执行
-  ├── 成功：complete_step()
-  └── 异常：fail_step()
-                ↓
-          Planner.replan_task()
-                ↓
-          TaskManager.apply_replan()
-                ↓
-          继续执行新计划
-
-程序中断
+文本上下文
   ↓
-TaskManager.load_task()
-  ↓
-标记 interrupted
-  ↓
-Agent.resume_task()
-  ↓
-重新检查实际文件状态
-  ↓
-继续执行未完成步骤
+Planner / LLM
 ```
 
-## 4. 动态重新规划的触发条件
+## 5. 新的任务执行流程
 
-当前版本在 chat() 执行步骤时抛出异常后触发重新规划，例如 API 请求失败或 Agent 超过最大工具调用轮数。
+```text
+用户提出任务
+    ↓
+build_code_context()
+    ↓
+Planner.create_plan()
+    ↓
+TaskManager.create_task()
+    ↓
+逐步执行
+    ↓
+每一步重新构建相关代码上下文
+    ↓
+chat()
+    ↓
+ToolRegistry
+    ↓
+Tools
+    ↓
+更新任务状态
+```
 
-重新规划最多尝试 2 次。
+## 6. 关键设计
 
-普通工具函数失败如果只是作为字符串返回给 LLM，而没有向上抛出异常，不一定触发动态重新规划。这是当前版本的限制。
+### 为什么每个任务步骤都重新构建上下文？
 
-## 5. 权限安全
+前面的步骤可能已经修改代码。
 
-- chat() 通过 allow_file_writes 将授权传递给 ToolRegistry。
-- repair_code() 必须明确获得文件写入授权。
-- resume_task() 每次恢复都重新要求授权，不沿用历史授权。
-- 自动任务执行仍受现有工具白名单和工作区路径限制。
+后续步骤需要尽量获取当前项目状态，而不是一直使用任务开始时的旧上下文。
 
-## 6. 当前限制
+### 为什么项目摘要不能代替 read_file？
 
-- MAX_AGENT_STEPS 限制单次 chat 的模型调用轮数。
-- MAX_REPAIR_ATTEMPTS 限制自主代码修复追加次数。
-- MAX_TASK_REPLANS 限制任务动态重新规划次数。
-- TaskStorage 使用本地 JSON，暂不支持多进程并发写同一任务。
-- 已完成步骤以 Agent 正常返回为准，尚未自动验证预期结果。
+静态分析主要提供代码导航信息，不一定包含完整源代码和真实运行时行为。
+
+所以执行修改前仍然应该通过 read_file 读取目标文件。
+
+## 7. 涉及的 Python 知识
+
+- 类与实例属性
+- 模块导入
+- 函数封装和模块协作
+- 列表与字典
+- enumerate()
+- 异常处理
+- AST
+- JSON
+- 字符串拼接和长度限制
+
+## 8. 当前局限性
+
+- 项目分析目前重点支持 Python。
+- 不支持完整运行时调用关系分析。
+- 关键词检索不是语义向量检索。
+- 每个任务步骤都会重新分析项目，较大型项目可能产生额外开销。
+- 项目上下文只是导航线索，不能完全替代真实代码阅读。
+- Agent 仍然需要结合测试和人工验收确认任务是否完成。

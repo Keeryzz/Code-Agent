@@ -11,20 +11,20 @@ MAX_PLAN_STEPS = 8
 PLANNER_SYSTEM_PROMPT = f"""
 你是 Code Agent 的任务规划器（Planner）。
 
-你的职责是把用户任务拆解成清晰、有顺序、可执行的步骤。
+你的职责是把用户的复杂任务拆解成清晰、有顺序、可执行的步骤。
 你只负责制定计划，不执行工具、不修改文件、不运行命令。
 
 规划要求：
 
 1. 明确用户真正想实现的总体目标。
-2. 将未完成的工作拆解为 1 到 {MAX_PLAN_STEPS} 个步骤。
-3. 步骤按照依赖关系排序。
-4. 每一步只包含一个主要目标。
-5. 每一步都必须说明预期结果。
-6. 不要虚构已经完成的操作。
-7. 不要要求读取密钥、访问 .env 或其他敏感文件。
-8. 避免无关重构和超出用户要求的任务。
-9. 不要输出工具调用或 Shell 命令。
+2. 将工作拆解为 1 到 {MAX_PLAN_STEPS} 个步骤。
+3. 步骤按照依赖关系排序，每一步只包含一个主要目标。
+4. 每一步都必须说明预期结果。
+5. 不要虚构已经完成的操作。
+6. 不要要求读取密钥、访问 .env 或其他敏感文件。
+7. 避免无关重构和超出用户要求的任务。
+8. 项目上下文只是导航线索，不要假设摘要包含完整源代码。
+9. 不要输出工具调用或任意 Shell 命令。
 
 必须只输出有效 JSON，不要输出 Markdown 代码围栏或额外解释。
 
@@ -45,48 +45,50 @@ JSON 格式：
 class Planner:
     """将用户任务转换为经过验证的结构化执行计划。"""
 
-    def create_plan(self, user_input: str) -> dict[str, Any]:
-        """根据用户原始任务生成初始计划。"""
+    def create_plan(
+        self,
+        user_input: str,
+        project_context: str | None = None,
+    ) -> dict[str, Any]:
+        """根据用户任务和可选项目上下文生成初始计划。"""
 
-        if not isinstance(user_input, str):
-            raise TypeError("user_input 必须是字符串")
-
-        user_input = user_input.strip()
-
-        if not user_input:
+        if not isinstance(user_input, str) or not user_input.strip():
             raise ValueError("用户任务不能为空")
 
-        messages = [
+        user_content = (
+            "请为以下任务制定执行计划：\n\n"
+            f"{user_input.strip()}"
+        )
+
+        if project_context:
+
+            user_content += (
+                "\n\n以下是本地静态分析生成的项目上下文，"
+                "请将其作为定位相关模块的参考：\n\n"
+                f"{project_context}"
+            )
+
+        return self._request_and_validate([
             {
                 "role": "system",
                 "content": PLANNER_SYSTEM_PROMPT,
             },
             {
                 "role": "user",
-                "content": (
-                    "请为以下任务制定执行计划：\n\n"
-                    f"{user_input}"
-                ),
+                "content": user_content,
             },
-        ]
-
-        return self._request_and_validate(messages)
+        ])
 
     def replan_task(
         self,
         user_request: str,
         current_task_state: dict[str, Any],
         failure_reason: str,
+        project_context: str | None = None,
     ) -> dict[str, Any]:
-        """
-        根据已完成步骤和失败原因，
-        为剩余工作生成新的计划。
-        """
+        """根据已完成工作、未完成步骤和失败原因重新规划。"""
 
-        if (
-            not isinstance(user_request, str)
-            or not user_request.strip()
-        ):
+        if not isinstance(user_request, str) or not user_request.strip():
             raise ValueError("user_request 不能为空")
 
         if not isinstance(current_task_state, dict):
@@ -94,10 +96,7 @@ class Planner:
                 "current_task_state 必须是字典"
             )
 
-        if (
-            not isinstance(failure_reason, str)
-            or not failure_reason.strip()
-        ):
+        if not isinstance(failure_reason, str) or not failure_reason.strip():
             raise ValueError("failure_reason 不能为空")
 
         completed_steps = [
@@ -120,7 +119,7 @@ class Planner:
             if step.get("status") != "completed"
         ]
 
-        replan_prompt = f"""
+        prompt = f"""
 原始用户任务：
 
 {user_request}
@@ -133,7 +132,7 @@ class Planner:
 
 {current_task_state.get('plan_version', 1)}
 
-已经完成的步骤（这些步骤不要重复安排）：
+已经完成的步骤（不要再次安排）：
 
 {json.dumps(completed_steps, ensure_ascii=False, indent=2)}
 
@@ -145,7 +144,7 @@ class Planner:
 
 {failure_reason}
 
-请重新分析剩余工作，并生成一份新的执行计划。
+请重新分析剩余工作，只生成尚未完成的工作计划。
 
 要求：
 
@@ -158,18 +157,24 @@ class Planner:
 7. 只输出符合指定格式的 JSON，不要输出其他解释。
 """.strip()
 
-        messages = [
+        if project_context:
+
+            prompt += (
+                "\n\n当前项目上下文（仅作为定位线索，"
+                "必要时应由执行 Agent 读取原文件）：\n"
+                f"{project_context}"
+            )
+
+        return self._request_and_validate([
             {
                 "role": "system",
                 "content": PLANNER_SYSTEM_PROMPT,
             },
             {
                 "role": "user",
-                "content": replan_prompt,
+                "content": prompt,
             },
-        ]
-
-        return self._request_and_validate(messages)
+        ])
 
     @staticmethod
     def _request_and_validate(
@@ -199,9 +204,9 @@ class Planner:
                 "Planner 没有返回计划内容"
             )
 
-        return Planner._validate_plan(
-            Planner._parse_plan_json(content)
-        )
+        parsed = Planner._parse_plan_json(content)
+
+        return Planner._validate_plan(parsed)
 
     @staticmethod
     def _parse_plan_json(

@@ -35,5 +35,6 @@ dist/
 .DS_Store
 Thumbs.db
 
-# Code Agent local backups
+# Code Agent local backups and runtime task data
 .code_agent_backups/
+data/tasks/

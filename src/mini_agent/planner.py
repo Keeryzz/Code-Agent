@@ -5,28 +5,26 @@ from typing import Any
 from mini_agent.llm import call_llm
 
 
-# 一次任务最多拆分为 8 个步骤
 MAX_PLAN_STEPS = 8
 
 
 PLANNER_SYSTEM_PROMPT = f"""
 你是 Code Agent 的任务规划器（Planner）。
 
-你的职责是把用户的复杂任务拆解成清晰、有顺序、可执行的步骤。
-
+你的职责是把用户任务拆解成清晰、有顺序、可执行的步骤。
 你只负责制定计划，不执行工具、不修改文件、不运行命令。
 
 规划要求：
 
-1. 先明确用户真正想实现的目标。
-2. 将任务拆解为 1 到 {MAX_PLAN_STEPS} 个步骤。
-3. 步骤应按照依赖关系排序。
+1. 明确用户真正想实现的总体目标。
+2. 将未完成的工作拆解为 1 到 {MAX_PLAN_STEPS} 个步骤。
+3. 步骤按照依赖关系排序。
 4. 每一步只包含一个主要目标。
-5. 对每一步说明预期结果。
+5. 每一步都必须说明预期结果。
 6. 不要虚构已经完成的操作。
-7. 不要在计划中要求读取密钥、访问 .env 或其他敏感文件。
+7. 不要要求读取密钥、访问 .env 或其他敏感文件。
 8. 避免无关重构和超出用户要求的任务。
-9. 不要输出工具调用或任意 Shell 命令。
+9. 不要输出工具调用或 Shell 命令。
 
 必须只输出有效 JSON，不要输出 Markdown 代码围栏或额外解释。
 
@@ -41,26 +39,14 @@ JSON 格式：
         }}
     ]
 }}
-"""
+""".strip()
 
 
 class Planner:
-    """
-    任务规划器。
-
-    负责将用户任务拆解为结构化执行计划。
-    """
+    """将用户任务转换为经过验证的结构化执行计划。"""
 
     def create_plan(self, user_input: str) -> dict[str, Any]:
-        """
-        调用 LLM 生成任务计划。
-
-        参数：
-            user_input: 用户提出的原始任务
-
-        返回：
-            包含 goal 和 steps 的计划字典
-        """
+        """根据用户原始任务生成初始计划。"""
 
         if not isinstance(user_input, str):
             raise TypeError("user_input 必须是字符串")
@@ -70,7 +56,6 @@ class Planner:
         if not user_input:
             raise ValueError("用户任务不能为空")
 
-        # 1. 构造专门用于规划的消息
         messages = [
             {
                 "role": "system",
@@ -85,11 +70,117 @@ class Planner:
             },
         ]
 
-        # 2. 调用 LLM
+        return self._request_and_validate(messages)
+
+    def replan_task(
+        self,
+        user_request: str,
+        current_task_state: dict[str, Any],
+        failure_reason: str,
+    ) -> dict[str, Any]:
+        """
+        根据已完成步骤和失败原因，
+        为剩余工作生成新的计划。
+        """
+
+        if (
+            not isinstance(user_request, str)
+            or not user_request.strip()
+        ):
+            raise ValueError("user_request 不能为空")
+
+        if not isinstance(current_task_state, dict):
+            raise TypeError(
+                "current_task_state 必须是字典"
+            )
+
+        if (
+            not isinstance(failure_reason, str)
+            or not failure_reason.strip()
+        ):
+            raise ValueError("failure_reason 不能为空")
+
+        completed_steps = [
+            {
+                "description": step.get("description"),
+                "result": step.get("result"),
+            }
+            for step in current_task_state.get("steps", [])
+            if step.get("status") == "completed"
+        ]
+
+        unfinished_steps = [
+            {
+                "description": step.get("description"),
+                "status": step.get("status"),
+                "error": step.get("error"),
+                "previous_error": step.get("previous_error"),
+            }
+            for step in current_task_state.get("steps", [])
+            if step.get("status") != "completed"
+        ]
+
+        replan_prompt = f"""
+原始用户任务：
+
+{user_request}
+
+原计划总体目标：
+
+{current_task_state.get('goal', '')}
+
+当前计划版本：
+
+{current_task_state.get('plan_version', 1)}
+
+已经完成的步骤（这些步骤不要重复安排）：
+
+{json.dumps(completed_steps, ensure_ascii=False, indent=2)}
+
+尚未完成或失败的步骤：
+
+{json.dumps(unfinished_steps, ensure_ascii=False, indent=2)}
+
+发生问题的原因：
+
+{failure_reason}
+
+请重新分析剩余工作，并生成一份新的执行计划。
+
+要求：
+
+1. 保留原始用户任务的总体目标。
+2. 已完成步骤已经完成，不得再次安排。
+3. 新计划只包含尚未完成的工作。
+4. 结合失败原因调整原计划，不要机械重复失败步骤。
+5. 新计划应当具体、可执行，并说明每一步的预期结果。
+6. 不要要求读取密钥、访问 .env 或其他敏感文件。
+7. 只输出符合指定格式的 JSON，不要输出其他解释。
+""".strip()
+
+        messages = [
+            {
+                "role": "system",
+                "content": PLANNER_SYSTEM_PROMPT,
+            },
+            {
+                "role": "user",
+                "content": replan_prompt,
+            },
+        ]
+
+        return self._request_and_validate(messages)
+
+    @staticmethod
+    def _request_and_validate(
+        messages: list[dict],
+    ) -> dict[str, Any]:
+        """统一执行模型调用、JSON 解析和计划验证。"""
+
         result = call_llm(messages)
 
-        message = result.get("message")
         finish_reason = result.get("finish_reason")
+        message = result.get("message")
 
         if finish_reason != "stop":
             raise RuntimeError(
@@ -108,23 +199,18 @@ class Planner:
                 "Planner 没有返回计划内容"
             )
 
-        # 3. 解析模型返回的 JSON
-        plan = self._parse_plan_json(content)
-
-        # 4. 验证计划结构
-        return self._validate_plan(plan)
+        return Planner._validate_plan(
+            Planner._parse_plan_json(content)
+        )
 
     @staticmethod
-    def _parse_plan_json(content: str) -> dict[str, Any]:
-        """
-        解析 LLM 返回的 JSON。
-
-        兼容 Markdown 代码围栏和 JSON 前后的说明文字。
-        """
+    def _parse_plan_json(
+        content: str,
+    ) -> dict[str, Any]:
+        """解析 LLM 返回的 JSON，兼容 Markdown 代码围栏。"""
 
         text = content.strip()
 
-        # 兼容 ```json ... ``` 格式
         if text.startswith("```"):
 
             lines = text.splitlines()
@@ -137,7 +223,6 @@ class Planner:
 
             text = "\n".join(lines).strip()
 
-        # 尝试提取 JSON 对象
         if not text.startswith("{"):
 
             start = text.find("{")
@@ -151,11 +236,9 @@ class Planner:
             text = text[start:end + 1]
 
         try:
-
             plan = json.loads(text)
 
         except json.JSONDecodeError as exc:
-
             raise RuntimeError(
                 f"Planner 返回的 JSON 无法解析：{exc}"
             ) from exc
@@ -169,22 +252,18 @@ class Planner:
 
     @staticmethod
     def _validate_plan(
-        plan: dict[str, Any]
+        plan: dict[str, Any],
     ) -> dict[str, Any]:
-        """
-        验证计划是否符合预期的数据结构。
-        """
+        """验证计划结构是否合法。"""
 
         goal = plan.get("goal")
         steps = plan.get("steps")
 
-        # 检查任务目标
         if not isinstance(goal, str) or not goal.strip():
             raise RuntimeError(
                 "任务计划缺少有效的 goal"
             )
 
-        # 检查步骤列表
         if not isinstance(steps, list) or not steps:
             raise RuntimeError(
                 "任务计划必须包含非空 steps 列表"
@@ -198,7 +277,6 @@ class Planner:
 
         validated_steps = []
 
-        # 逐个检查步骤
         for index, step in enumerate(steps, start=1):
 
             if not isinstance(step, dict):
@@ -230,7 +308,6 @@ class Planner:
                 "expected_result": expected_result.strip(),
             })
 
-        # 返回标准化后的计划
         return {
             "goal": goal.strip(),
             "steps": validated_steps,

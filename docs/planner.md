@@ -5,112 +5,76 @@
 
 ## 1. 文件作用
 
-Planner 是 Code Agent 的任务规划模块。
+Planner 将用户任务拆分为有顺序、可执行的步骤。
 
-它负责理解用户提出的复杂任务，将任务拆分为多个有顺序、可执行的步骤。
+它只负责规划，不直接调用工具或修改文件。
 
-Planner 只负责规划，不直接调用工具，不修改项目文件。
+## 2. 核心方法
 
-## 2. 核心功能
+### create_plan(user_input)
 
-- 接收用户的原始任务
-- 调用 LLM 分析任务
-- 生成结构化 JSON 计划
-- 解析模型返回的 JSON
-- 验证计划是否合法
-- 限制最大计划步骤数量
+调用 LLM 生成初始计划，要求模型只返回 JSON，再由 Python 解析和验证。
 
-## 3. 核心函数
+### replan_task(user_request, current_task_state, failure_reason)
 
-### create_plan()
+当 Agent 执行步骤发生异常时，根据原始目标、已完成步骤、未完成步骤和失败原因重新规划。
 
-Planner 的主要入口。
+提示词明确要求 Planner 不要重新安排已经完成的步骤，只生成剩余工作的新计划。
 
-接收用户任务，构造规划提示词，调用 LLM，并返回经过验证的计划。
+### _request_and_validate()
+
+统一调用 LLM、检查 finish_reason、提取模型文本并执行 JSON 解析和验证。
 
 ### _parse_plan_json()
 
-负责解析 LLM 返回的 JSON。
-
-兼容模型返回 Markdown 代码围栏的情况。
+解析 JSON，兼容模型返回 Markdown 代码围栏的情况。
 
 ### _validate_plan()
 
-检查计划结构是否完整。
+检查 goal、steps、description 和 expected_result 的结构，并限制最多 8 个步骤。
 
-主要检查：
+## 3. 重新规划的数据依据
 
-- goal 是否有效
-- steps 是否为非空列表
-- 步骤数量是否超过上限
-- 每个步骤是否包含 description
-- 每个步骤是否包含 expected_result
+Planner 收到的任务状态包括：
 
-## 4. 计划的数据结构
+- 已完成步骤及执行结果；
+- 失败或待执行步骤；
+- 当前计划版本；
+- 原始用户任务；
+- 本次失败原因。
 
-```python
-{
-    "goal": "任务总体目标",
-    "steps": [
-        {
-            "description": "当前步骤要做什么",
-            "expected_result": "预期结果"
-        }
-    ]
-}
-```
+这些信息帮助 LLM 生成更贴合当前情况的新计划，而不是从头重复原任务。
 
-goal 表示任务的总体目标。
-
-steps 表示任务拆分后的具体步骤。
-
-description 是步骤描述。
-
-expected_result 是执行该步骤后预期得到的结果。
-
-## 5. Planner 与 Agent 的关系
-
-Planner 负责生成计划。
-
-Agent 负责按照计划执行。
+## 4. 模块关系
 
 ```text
-用户任务
-    ↓
-Agent.plan_and_execute()
-    ↓
+Agent
+  ↓
 Planner.create_plan()
-    ↓
-LLM 生成 JSON 计划
-    ↓
-Python 解析并验证计划
-    ↓
-Agent 遍历 steps
-    ↓
-chat() 执行当前步骤
-    ↓
-ToolRegistry
-    ↓
-Tools
-    ↓
-汇总执行反馈
+  ↓
+TaskManager 保存初始计划
+  ↓
+Agent 执行步骤
+  ↓ 发生异常
+Planner.replan_task()
+  ↓
+TaskManager.apply_replan()
+  ↓
+Agent 执行新计划中的剩余步骤
 ```
 
-## 6. 涉及的 Python 知识
+## 5. 关键 Python 知识
 
-- 类与对象
-- 模块导入
-- JSON 序列化与反序列化
-- 字典和列表
-- enumerate()
-- 类型检查
-- 异常处理
-- Mock 单元测试
+- JSON 序列化和反序列化。
+- dict、list 和列表推导。
+- 静态方法 @staticmethod。
+- 类型验证和异常链 raise ... from exc。
+- 将结构化状态序列化到提示词中。
 
-## 7. 当前局限性
+## 6. 当前局限
 
-- 计划由 LLM 生成，不能保证每一步都完全合理。
-- 当前最多支持 8 个步骤。
-- 当前按照固定顺序执行，不支持动态调整步骤。
-- 某一步发生异常后会停止，不会自动重新规划。
-- 当前执行反馈仅表示 Agent 返回了结果，不代表预期结果已经被独立验证。
+动态重新规划目前由 Agent 步骤执行抛出异常触发。
+
+如果工具返回的是普通错误文本，而 LLM 最终仍正常返回文本，Agent 可能把该步骤记录为完成。
+
+因此后续 Test Manager 和结果验证阶段需要进一步判断步骤的预期结果是否真的达成。

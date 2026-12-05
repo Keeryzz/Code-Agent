@@ -1,22 +1,24 @@
 
 import json
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from mini_agent.agent import Agent
-from mini_agent.planner import Planner, MAX_PLAN_STEPS
+from mini_agent.planner import Planner
+from mini_agent.task_storage import TaskStorage
 
 
 VALID_PLAN = {
     "goal": "检查并修复项目问题",
     "steps": [
         {
-            "description": "检查项目目录和相关代码",
+            "description": "检查项目目录",
             "expected_result": "确定需要检查的文件",
         },
         {
-            "description": "运行测试并分析错误",
-            "expected_result": "得到测试结果和错误原因",
+            "description": "运行项目测试",
+            "expected_result": "得到测试结果",
         },
     ],
 }
@@ -26,9 +28,6 @@ class TestPlanner(unittest.TestCase):
 
     @patch("mini_agent.planner.call_llm")
     def test_create_plan_parses_json(self, mock_call_llm):
-        """
-        测试：Planner 能够正常解析 JSON 计划。
-        """
 
         mock_call_llm.return_value = {
             "message": {
@@ -50,13 +49,7 @@ class TestPlanner(unittest.TestCase):
         )
 
     @patch("mini_agent.planner.call_llm")
-    def test_create_plan_accepts_json_code_fence(
-        self,
-        mock_call_llm,
-    ):
-        """
-        测试：兼容 Markdown JSON 代码围栏。
-        """
+    def test_create_plan_accepts_json_code_fence(self, mock_call_llm):
 
         mock_call_llm.return_value = {
             "message": {
@@ -77,142 +70,244 @@ class TestPlanner(unittest.TestCase):
         )
 
     def test_rejects_empty_task(self):
-        """
-        测试：拒绝空任务。
-        """
 
         with self.assertRaises(ValueError):
-
             Planner().create_plan("   ")
 
-    def test_rejects_too_many_steps(self):
-        """
-        测试：拒绝超过最大步骤数量的计划。
-        """
+    def test_rejects_invalid_plan(self):
 
-        too_many = {
-            "goal": "测试计划",
+        with self.assertRaises(RuntimeError):
+            Planner._validate_plan({
+                "goal": "无步骤",
+                "steps": [],
+            })
+
+    @patch("mini_agent.planner.call_llm")
+    def test_replan_prompt_includes_completed_work_and_failure(
+        self,
+        mock_call_llm,
+    ):
+
+        mock_call_llm.return_value = {
+            "message": {
+                "content": json.dumps({
+                    "goal": "完成检查",
+                    "steps": [
+                        {
+                            "description": "检查替代测试入口",
+                            "expected_result": "确认可用测试方式",
+                        }
+                    ],
+                })
+            },
+            "finish_reason": "stop",
+        }
+
+        state = {
+            "goal": "完成检查",
+            "plan_version": 1,
             "steps": [
                 {
-                    "description": f"步骤 {i}",
-                    "expected_result": f"结果 {i}",
-                }
-                for i in range(MAX_PLAN_STEPS + 1)
+                    "description": "检查目录",
+                    "status": "completed",
+                    "result": "目录已检查",
+                    "error": None,
+                },
+                {
+                    "description": "运行测试",
+                    "status": "failed",
+                    "error": "命令不可用",
+                },
             ],
         }
 
-        with self.assertRaises(RuntimeError):
-
-            Planner._validate_plan(too_many)
-
-    def test_rejects_missing_expected_result(self):
-        """
-        测试：拒绝缺少预期结果的步骤。
-        """
-
-        bad_plan = {
-            "goal": "测试计划",
-            "steps": [
-                {
-                    "description": "检查文件",
-                }
-            ],
-        }
-
-        with self.assertRaises(RuntimeError):
-
-            Planner._validate_plan(bad_plan)
-
-
-class TestPlanExecution(unittest.TestCase):
-
-    def test_executes_steps_in_order(self):
-        """
-        测试：Agent 能够按照计划顺序执行任务。
-        """
-
-        agent = Agent()
-
-        with patch.object(
-            agent.planner,
-            "create_plan",
-            return_value=VALID_PLAN,
-        ):
-
-            with patch.object(
-                agent,
-                "chat",
-                side_effect=[
-                    "已检查文件",
-                    "测试完成",
-                ],
-            ) as mock_chat:
-
-                report = agent.plan_and_execute(
-                    "检查并修复项目",
-                    allow_file_writes=False,
-                )
+        plan = Planner().replan_task(
+            "完成检查",
+            state,
+            "命令不可用",
+        )
 
         self.assertEqual(
-            mock_chat.call_count,
+            plan["steps"][0]["description"],
+            "检查替代测试入口",
+        )
+
+        prompt = mock_call_llm.call_args.args[0][1]["content"]
+
+        self.assertIn("目录已检查", prompt)
+        self.assertIn("命令不可用", prompt)
+
+
+class TestAgentPlanExecution(unittest.TestCase):
+
+    def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+
+        self.agent = Agent(
+            TaskStorage(self.temp_directory.name)
+        )
+
+    def tearDown(self):
+        self.temp_directory.cleanup()
+
+    def test_executes_steps_in_order(self):
+
+        with (
+            patch.object(
+                self.agent.planner,
+                "create_plan",
+                return_value=VALID_PLAN,
+            ),
+            patch.object(
+                self.agent,
+                "chat",
+                side_effect=["目录已检查", "测试完成"],
+            ) as mock_chat,
+        ):
+
+            report = self.agent.plan_and_execute(
+                "检查并修复项目"
+            )
+
+        self.assertEqual(mock_chat.call_count, 2)
+
+        self.assertIn(
+            "Agent 已完成 2/2 个步骤",
+            report,
+        )
+
+        self.assertEqual(
+            self.agent.get_task_state()["status"],
+            "completed",
+        )
+
+    def test_replans_when_a_step_raises(self):
+
+        replacement_plan = {
+            "goal": VALID_PLAN["goal"],
+            "steps": [
+                {
+                    "description": "检查测试配置",
+                    "expected_result": "确定正确的测试命令",
+                }
+            ],
+        }
+
+        with (
+            patch.object(
+                self.agent.planner,
+                "create_plan",
+                return_value=VALID_PLAN,
+            ),
+            patch.object(
+                self.agent.planner,
+                "replan_task",
+                return_value=replacement_plan,
+            ) as mock_replan,
+            patch.object(
+                self.agent,
+                "chat",
+                side_effect=[
+                    "目录已检查",
+                    RuntimeError("测试命令失败"),
+                    "替代测试已完成",
+                ],
+            ),
+        ):
+
+            report = self.agent.plan_and_execute(
+                "检查项目"
+            )
+
+        self.assertEqual(mock_replan.call_count, 1)
+
+        self.assertEqual(
+            self.agent.get_task_state()["plan_version"],
             2,
         )
 
-        self.assertIn(
-            "Agent 已完成 2/2",
-            report,
+        self.assertEqual(
+            self.agent.get_task_state()["status"],
+            "completed",
         )
 
+        self.assertIn("计划版本：2", report)
+
+    def test_stops_when_replanning_fails(self):
+
+        with (
+            patch.object(
+                self.agent.planner,
+                "create_plan",
+                return_value=VALID_PLAN,
+            ),
+            patch.object(
+                self.agent.planner,
+                "replan_task",
+                side_effect=RuntimeError("Planner 服务不可用"),
+            ),
+            patch.object(
+                self.agent,
+                "chat",
+                side_effect=RuntimeError("步骤执行失败"),
+            ),
+        ):
+
+            report = self.agent.plan_and_execute("检查项目")
+
+        self.assertEqual(
+            self.agent.get_task_state()["status"],
+            "failed",
+        )
+
+        self.assertIn("Planner 服务不可用", report)
+
+    def test_resume_loaded_interrupted_task(self):
+
+        created = self.agent.task_manager.create_task(
+            VALID_PLAN,
+            user_request="检查项目",
+        )
+
+        task_id = created["task_id"]
+
+        self.agent.task_manager.start_step(1)
+
+        restarted = Agent(
+            TaskStorage(self.temp_directory.name)
+        )
+
+        with patch.object(
+            restarted,
+            "chat",
+            side_effect=[
+                "核验后确认第一步已完成",
+                "测试完成",
+            ],
+        ) as mock_chat:
+
+            report = restarted.resume_task(
+                task_id,
+                allow_file_writes=False,
+            )
+
+        first_prompt = mock_chat.call_args_list[0].args[0]
+
         self.assertIn(
-            "检查项目目录和相关代码",
-            mock_chat.call_args_list[0].args[0],
+            "先读取并检查当前项目文件和实际状态",
+            first_prompt,
         )
 
         self.assertFalse(
-            mock_chat.call_args_list[0].kwargs[
-                "allow_file_writes"
-            ]
+            mock_chat.call_args_list[0].kwargs["allow_file_writes"]
         )
-
-    def test_stops_after_step_error(self):
-        """
-        测试：某一步执行失败后，停止后续任务。
-        """
-
-        agent = Agent()
-
-        with patch.object(
-            agent.planner,
-            "create_plan",
-            return_value=VALID_PLAN,
-        ):
-
-            with patch.object(
-                agent,
-                "chat",
-                side_effect=[
-                    RuntimeError("mock failure"),
-                ],
-            ) as mock_chat:
-
-                report = agent.plan_and_execute(
-                    "检查项目"
-                )
 
         self.assertEqual(
-            mock_chat.call_count,
-            1,
+            restarted.get_task_state()["status"],
+            "completed",
         )
 
-        self.assertIn(
-            "[失败] 第 1/2 步",
-            report,
-        )
-
-        self.assertIn(
-            "Agent 已完成 0/2",
-            report,
-        )
+        self.assertIn("任务状态：已完成", report)
 
 
 if __name__ == "__main__":

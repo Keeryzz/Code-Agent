@@ -1,5 +1,5 @@
-
 import os
+import time
 from typing import Any
 
 import httpx
@@ -16,13 +16,17 @@ BASE_URL = os.getenv(
 ).rstrip("/")
 MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
 
+# 请求可靠性配置
+REQUEST_TIMEOUT_SECONDS = float(os.getenv("DEEPSEEK_TIMEOUT", "120"))
+MAX_REQUEST_ATTEMPTS = 3
+RETRY_DELAY_SECONDS = 1.0
+
 
 def call_llm(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """
-    调用大语言模型。
+    """调用大语言模型，并对临时网络错误进行有限次数重试。
 
     参数：
         messages: 对话历史
@@ -30,6 +34,10 @@ def call_llm(
 
     返回：
         包含 message 和 finish_reason 的结构化响应
+
+    注意：
+        这里只重试 HTTP 传输层错误，不重试 HTTP 状态错误或
+        模型返回的业务错误，避免掩盖配置、权限和请求格式问题。
     """
 
     if not messages:
@@ -50,33 +58,40 @@ def call_llm(
         "thinking": {"type": "disabled"},
     }
 
-    # 有工具时，将工具定义发送给模型
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
 
-    try:
-        response = httpx.post(
-            f"{BASE_URL}/chat/completions",
-            headers=headers,
-            json=payload,
-            timeout=60.0,
-        )
+    response = None
 
-        response.raise_for_status()
+    for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):
+        try:
+            response = httpx.post(
+                f"{BASE_URL}/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            break
 
-    except httpx.HTTPStatusError as exc:
-        raise RuntimeError(
-            f"LLM API 请求失败：HTTP {exc.response.status_code}，"
-            f"{exc.response.text}"
-        ) from exc
+        except httpx.TransportError as exc:
+            if attempt >= MAX_REQUEST_ATTEMPTS:
+                raise RuntimeError(
+                    f"无法连接 LLM API（已尝试 {attempt} 次）：{exc}"
+                ) from exc
 
-    except httpx.RequestError as exc:
-        raise RuntimeError(
-            f"无法连接 LLM API：{exc}"
-        ) from exc
+            time.sleep(RETRY_DELAY_SECONDS * attempt)
 
-    # 解析 JSON
+        except httpx.HTTPStatusError as exc:
+            raise RuntimeError(
+                f"LLM API 请求失败：HTTP {exc.response.status_code}，"
+                f"{exc.response.text}"
+            ) from exc
+
+    if response is None:
+        raise RuntimeError("LLM API 请求未获得响应")
+
     try:
         data = response.json()
     except ValueError as exc:
@@ -85,7 +100,6 @@ def call_llm(
     if not isinstance(data, dict):
         raise RuntimeError("LLM API 返回的数据格式不正确")
 
-    # 检查 API 是否在 HTTP 200 中返回了错误
     if "error" in data:
         raise RuntimeError(f"LLM API 返回错误：{data['error']}")
 
@@ -108,4 +122,3 @@ def call_llm(
         "message": message,
         "finish_reason": choice.get("finish_reason"),
     }
-

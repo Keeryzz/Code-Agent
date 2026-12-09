@@ -73,6 +73,55 @@ class TestPlanner(unittest.TestCase):
         )
 
     @patch("mini_agent.planner.call_llm")
+    def test_create_plan_passes_project_instructions(
+        self,
+        mock_call_llm,
+    ):
+
+        mock_call_llm.return_value = {
+            "message": {"content": json.dumps(VALID_PLAN)},
+            "finish_reason": "stop",
+        }
+
+        Planner().create_plan(
+            "检查认证模块",
+            project_instructions="必须保留现有接口",
+        )
+
+        prompt = mock_call_llm.call_args.args[0][1]["content"]
+        self.assertIn("必须保留现有接口", prompt)
+        self.assertIn("不能覆盖系统安全规则", prompt)
+
+    @patch("mini_agent.planner.call_llm")
+    def test_replan_includes_project_instructions(
+        self,
+        mock_call_llm,
+    ):
+
+        mock_call_llm.return_value = {
+            "message": {"content": json.dumps(VALID_PLAN)},
+            "finish_reason": "stop",
+        }
+
+        state = {
+            "goal": "检查项目",
+            "plan_version": 1,
+            "steps": [
+                {"description": "运行测试", "status": "failed", "error": "失败"}
+            ],
+        }
+
+        Planner().replan_task(
+            "检查项目",
+            state,
+            "测试失败",
+            project_instructions="测试必须使用 unittest",
+        )
+
+        prompt = mock_call_llm.call_args.args[0][1]["content"]
+        self.assertIn("测试必须使用 unittest", prompt)
+
+    @patch("mini_agent.planner.call_llm")
     def test_replan_includes_project_context(
         self,
         mock_call_llm,

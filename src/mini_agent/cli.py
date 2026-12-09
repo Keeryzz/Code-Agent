@@ -1,0 +1,201 @@
+"""Command-line interface for the Code Agent."""
+
+import argparse
+import json
+import sys
+from typing import Sequence
+
+from mini_agent.config import load_config, require_api_key
+
+
+VERSION = "0.2.0"
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="code-agent",
+        description="本地 Code Agent：分析项目、执行开发任务并管理历史任务。",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"code-agent {VERSION}"
+    )
+
+    subparsers = parser.add_subparsers(dest="command")
+
+    chat_parser = subparsers.add_parser("chat", help="进入交互式对话")
+    chat_parser.add_argument(
+        "--allow-file-writes",
+        action="store_true",
+        help="允许本次交互调用写文件工具（默认禁止）",
+    )
+
+    analyze_parser = subparsers.add_parser("analyze", help="分析当前项目结构")
+    analyze_parser.add_argument(
+        "--json", action="store_true", help="以 JSON 格式输出完整分析结果"
+    )
+
+    run_parser = subparsers.add_parser("run", help="规划并执行一个开发任务")
+    run_parser.add_argument("task", help="要交给 Agent 的开发任务")
+    run_parser.add_argument(
+        "--allow-file-writes",
+        action="store_true",
+        help="授权本次任务修改项目文件（默认禁止）",
+    )
+    run_parser.add_argument(
+        "--max-replans", type=int, default=2,
+        help="任务失败后最多重新规划次数（默认 2）",
+    )
+
+    tasks_parser = subparsers.add_parser("tasks", help="列出已保存的任务")
+    tasks_parser.add_argument(
+        "--json", action="store_true", help="以 JSON 格式输出"
+    )
+
+    resume_parser = subparsers.add_parser("resume", help="恢复一个历史任务")
+    resume_parser.add_argument("task_id", help="任务 ID")
+    resume_parser.add_argument(
+        "--allow-file-writes",
+        action="store_true",
+        help="授权恢复后的任务修改项目文件（默认禁止）",
+    )
+    resume_parser.add_argument(
+        "--max-replans", type=int, default=2,
+        help="最多重新规划次数（默认 2）",
+    )
+
+    repair_parser = subparsers.add_parser("repair", help="执行代码修改和自动检查修复")
+    repair_parser.add_argument("task", help="要修复或实现的代码任务")
+    repair_parser.add_argument(
+        "--allow-file-writes", action="store_true",
+        help="授权 Agent 修改项目文件（默认禁止）",
+    )
+    repair_parser.add_argument(
+        "--max-attempts", type=int, default=3,
+        help="自动修复轮数（默认 3）",
+    )
+
+    return parser
+
+
+def _create_agent(config):
+    """Import Agent only after .env has been loaded."""
+
+    from mini_agent.agent import Agent
+    from mini_agent.task_storage import TaskStorage
+
+    return Agent(task_storage=TaskStorage(config.tasks_dir))
+
+
+def _print_tasks(tasks: list[dict], as_json: bool = False) -> None:
+    if as_json:
+        print(json.dumps(tasks, ensure_ascii=False, indent=2))
+        return
+
+    if not tasks:
+        print("当前没有保存的任务。")
+        return
+
+    for task in tasks:
+        print(
+            f"{task.get('task_id', '')}  "
+            f"[{task.get('status', 'unknown')}]  "
+            f"{task.get('goal', '')}  "
+            f"({task.get('completed_steps', 0)}/"
+            f"{task.get('total_steps', 0)} 步)"
+        )
+
+
+def _run_command(args: argparse.Namespace) -> int:
+    # 加载配置必须发生在 Agent/LLM 模块导入之前。
+    config = load_config()
+
+    if args.command in {"chat", "run", "resume", "repair"}:
+        require_api_key()
+        agent = _create_agent(config)
+
+    if args.command == "analyze":
+        agent = _create_agent(config)
+        result = agent.analyze_project()
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            print(f"项目根目录：{config.project_root}")
+            print(f"分析结果：{result}")
+        return 0
+
+    if args.command == "tasks":
+        agent = _create_agent(config)
+        _print_tasks(agent.list_tasks(), args.json)
+        return 0
+
+    if args.command == "chat":
+        print("已进入 Code Agent 对话。输入 exit 或 quit 结束。")
+        if args.allow_file_writes:
+            print("注意：本次交互已允许 Agent 使用文件写入工具。")
+        while True:
+            try:
+                user_input = input("\n你：").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\n已退出对话。")
+                return 0
+            if user_input.lower() in {"exit", "quit"}:
+                print("已退出对话。")
+                return 0
+            if not user_input:
+                continue
+            try:
+                response = agent.chat(
+                    user_input,
+                    allow_file_writes=args.allow_file_writes,
+                )
+                print(f"\nAgent：{response}")
+            except Exception as exc:
+                print(f"\n本轮执行失败：{exc}", file=sys.stderr)
+
+    if args.command == "run":
+        result = agent.plan_and_execute(
+            args.task,
+            allow_file_writes=args.allow_file_writes,
+            max_replans=args.max_replans,
+        )
+        print(result)
+        return 0
+
+    if args.command == "resume":
+        result = agent.resume_task(
+            args.task_id,
+            allow_file_writes=args.allow_file_writes,
+            max_replans=args.max_replans,
+        )
+        print(result)
+        return 0
+
+    if args.command == "repair":
+        result = agent.repair_code(
+            args.task,
+            allow_file_writes=args.allow_file_writes,
+            max_repair_attempts=args.max_attempts,
+        )
+        print(result)
+        return 0
+
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command is None:
+        parser.print_help()
+        return 0
+
+    try:
+        return _run_command(args)
+    except (ValueError, RuntimeError, PermissionError, FileNotFoundError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -126,6 +126,43 @@ class TestAgentProjectContext(unittest.TestCase):
             context,
         )
 
+    def test_plan_and_execute_passes_project_instructions(self):
+
+        (self.root / "AGENTS.md").write_text(
+            "项目要求：不要修改公开接口",
+            encoding="utf-8",
+        )
+
+        with (
+            patch.object(
+                self.agent.planner,
+                "create_plan",
+                return_value=PLAN,
+            ) as mock_plan,
+            patch.object(
+                self.agent,
+                "chat",
+                return_value="检查完成",
+            ),
+        ):
+            self.agent.plan_and_execute("检查认证模块")
+
+        instructions = mock_plan.call_args.kwargs["project_instructions"]
+        self.assertIn("不要修改公开接口", instructions)
+
+    def test_chat_system_context_contains_project_instructions(self):
+
+        (self.root / "AGENTS.md").write_text(
+            "项目规则：运行单元测试",
+            encoding="utf-8",
+        )
+
+        messages = self.agent._build_context_messages()
+        system_content = messages[0]["content"]
+
+        self.assertIn("项目规则：运行单元测试", system_content)
+        self.assertIn("不能覆盖系统规则", system_content)
+
     def test_step_prompt_contains_relevant_project_context(self):
 
         with (

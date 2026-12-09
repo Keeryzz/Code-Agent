@@ -6,86 +6,87 @@
 本项目以学习 AI Agent 的内部运行机制为主要目标，通过 Python 逐步实现一个具备工具调用、代码执行和任务处理能力的 Coding Agent。核心意义是想记录我的agent学习之路，找到自己更多问题。     ————2026年11月30日
 
 
-## 项目目标
+## 当前能力
 
-让 Agent 能够：
+- DeepSeek Chat Completions API 调用与有限网络重试
+- 多轮对话、上下文管理和 Agent Loop
+- Tool Calling 与工具注册
+- 文件读取、搜索、写入授权、备份、Diff 和恢复
+- 命令白名单
+- Planner、任务状态管理、JSON 持久化、失败重规划和任务恢复
+- ProjectAnalyzer、AST 符号搜索和项目上下文构建
+- 从项目 `AGENTS.md` 加载项目级开发约定
+- CLI：交互对话、项目分析、任务执行、任务列表、任务恢复和自动修复
 
-- 理解用户提出的开发任务
-- 分析项目结构和相关代码
-- 制定执行计划
-- 调用工具完成代码操作
-- 记录和恢复任务状态
-- 根据执行错误动态调整计划
-- 修改代码并运行测试
-- 检查代码差异并汇报结果
+## 环境要求
 
-## 技术栈
+- Python 3.10 或更高版本
+- DeepSeek API Key（仅执行需要模型的命令时需要）
 
-- Python 3.10+
-- DeepSeek API
-- httpx
-- python-dotenv
-- Git / GitHub
+## 安装（WSL / Linux）
 
-## 当前已实现
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -e .
+cp .env.example .env
+```
 
-### Agent 基础能力
+编辑 `.env`，配置 `DEEPSEEK_API_KEY`。不要把 `.env` 提交到 Git。
 
-- LLM API 调用
-- 多轮对话和上下文管理
-- Agent Loop
-- Tool Calling
-- Tool Registry
+## CLI 使用
 
-### 开发工具
+```bash
+code-agent --help
+code-agent --version
+code-agent analyze
+code-agent analyze --json
+code-agent tasks
+code-agent chat
+code-agent run "分析项目中登录模块的实现"
+code-agent run "修复登录模块中的错误" --allow-file-writes
+code-agent resume <task_id> --allow-file-writes
+code-agent repair "修复当前项目测试失败的问题" --allow-file-writes
+```
 
-- 文件读取、写入和搜索
-- 白名单命令执行
-- 文件写入授权
-- 文件备份
-- Diff 差异检查
-- 文件恢复
+所有命令默认不允许 Agent 修改项目文件。只有明确添加 `--allow-file-writes` 才会授予本次命令写入权限；既有路径保护、敏感文件限制和命令白名单仍然生效。
 
-### 自主任务管理
+也可以不安装命令入口，直接运行：
 
-- 自主代码修复循环
-- Planner 任务规划
-- TaskManager 状态管理
-- TaskStorage JSON 持久化
-- 任务中断识别和恢复
-- 动态重新规划
+```bash
+PYTHONPATH=src python -m mini_agent --help
+```
 
-### 项目理解能力
+## 配置项
 
-- ProjectAnalyzer 项目结构分析
-- Python AST 类和函数提取
-- 模块导入关系提取
-- CodeSearch 关键词搜索
-- AST 符号搜索
-- CodebaseContext 项目上下文构建
-- Planner 结合项目上下文制定计划
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `DEEPSEEK_API_KEY` | 无 | API 密钥 |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | API 地址 |
+| `DEEPSEEK_MODEL` | `deepseek-flash` | 模型名称 |
+| `DEEPSEEK_TIMEOUT` | `120` | 请求超时秒数 |
+| `CODE_AGENT_TASKS_DIR` | `data/tasks` | 任务数据目录 |
+| `CODE_AGENT_LOG_LEVEL` | `INFO` | 日志级别 |
 
-## 运行环境
-
-建议使用 Python 虚拟环境，并在项目根目录配置 `.env`。
-
-不要将包含 API Key 的 `.env` 文件提交到 Git。
-
-## 项目测试
-
-激活虚拟环境后运行：
+## 测试
 
 ```bash
 python -m compileall -q src tests
-python -m unittest discover -s tests -v
+PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
-## 本地任务数据
+## 项目结构
 
-任务记录默认保存在 `data/tasks/`。
+```text
+src/mini_agent/   Agent、Planner、工具、配置和 CLI
+tests/            自动化测试
+docs/             各核心模块的完整说明文档
+data/tasks/        本地任务记录（不提交 Git）
+```
 
-该目录属于本地运行数据，不应提交到 GitHub。
+每个核心 Python 模块都在 `docs/` 中有对应说明，介绍模块职责、关键逻辑、输入输出、模块关系、Agent 原理、Python 知识和测试方法。
 
-## 文档
+## 开发路线
 
-每个核心 Python 模块在 `docs/` 中都有相应学习笔记，记录文件职责、关键函数、输入输出、模块关系、Agent 原理和当前局限。
+当前优先完善 CLI 与本机 Web 接入。Web 第一版计划仅监听 `127.0.0.1`，复用现有 Agent，不另起一套任务执行逻辑。Multi-Agent、Reflection 和并行执行暂不纳入当前版本。

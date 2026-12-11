@@ -17,6 +17,7 @@
 - ProjectAnalyzer、AST 符号搜索和项目上下文构建
 - 从项目 `AGENTS.md` 加载项目级开发约定
 - CLI：交互对话、项目分析、任务执行、任务列表、任务恢复和自动修复
+- 本机 Web API：对话、任务执行、任务列表、任务详情和任务恢复
 
 ## 环境要求
 
@@ -58,6 +59,47 @@ code-agent repair "修复当前项目测试失败的问题" --allow-file-writes
 PYTHONPATH=src python -m mini_agent --help
 ```
 
+## Web API 使用
+
+启动 Web 后端：
+
+```bash
+PYTHONPATH=src python -m mini_agent.web.app
+```
+
+默认监听：
+
+```text
+http://127.0.0.1:8000
+```
+
+健康检查：
+
+```text
+http://127.0.0.1:8000/api/health
+```
+
+交互式 API 文档：
+
+```text
+http://127.0.0.1:8000/docs
+```
+
+当前 API：
+
+| 方法 | 路径 | 功能 |
+|---|---|---|
+| GET | `/api/health` | 健康检查 |
+| POST | `/api/chat` | 普通对话 |
+| POST | `/api/tasks` | 创建并执行任务 |
+| GET | `/api/tasks` | 查看任务列表 |
+| GET | `/api/tasks/{task_id}` | 查看任务详情 |
+| POST | `/api/tasks/{task_id}/resume` | 恢复历史任务 |
+
+Web 后端复用现有 Agent、Planner、TaskManager 和 TaskStorage，不实现第二套 Agent Loop。
+
+第一版只监听 `127.0.0.1`，不开放局域网或公网。文件写入默认关闭，只有请求明确授权后才会把写入权限传给 Agent。不要将本机服务端口转发到公网。
+
 ## 配置项
 
 | 环境变量 | 默认值 | 说明 |
@@ -79,14 +121,23 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 ## 项目结构
 
 ```text
-src/mini_agent/   Agent、Planner、工具、配置和 CLI
-tests/            自动化测试
-docs/             各核心模块的完整说明文档
-data/tasks/        本地任务记录（不提交 Git）
+src/mini_agent/       Agent、Planner、工具、配置和 CLI
+src/mini_agent/web/   FastAPI Web 后端
+tests/                自动化测试
+docs/                 各核心模块的完整说明文档
+data/tasks/           本地任务记录（不提交 Git）
 ```
 
 每个核心 Python 模块都在 `docs/` 中有对应说明，介绍模块职责、关键逻辑、输入输出、模块关系、Agent 原理、Python 知识和测试方法。
 
 ## 开发路线
 
-当前优先完善 CLI 与本机 Web 接入。Web 第一版计划仅监听 `127.0.0.1`，复用现有 Agent，不另起一套任务执行逻辑。Multi-Agent、Reflection 和并行执行暂不纳入当前版本。
+当前优先完善本机 Web 接入和浏览器使用体验。
+
+后续计划：
+
+- Stage 3B：FastAPI Web 后端
+- Stage 3C：浏览器前端
+- Stage 3D：端到端测试、安全检查和安装文档整合
+
+Multi-Agent、Reflection 和并行执行暂不纳入当前版本。

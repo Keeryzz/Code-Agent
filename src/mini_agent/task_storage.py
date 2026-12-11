@@ -24,8 +24,12 @@ class TaskStorage:
 
     @staticmethod
     def _validate_task_id(task_id: str) -> str:
-        if not isinstance(task_id, str) or not TASK_ID_PATTERN.fullmatch(task_id):
+        if (
+            not isinstance(task_id, str)
+            or not TASK_ID_PATTERN.fullmatch(task_id)
+        ):
             raise ValueError("task_id 格式无效")
+
         return task_id
 
     def _task_path(self, task_id: str) -> Path:
@@ -38,13 +42,23 @@ class TaskStorage:
         if not isinstance(task_state, dict):
             raise TypeError("task_state 必须是字典")
 
-        task_id = self._validate_task_id(task_state.get("task_id"))
+        task_id = self._validate_task_id(
+            task_state.get("task_id")
+        )
+
         target = self._task_path(task_id)
 
         self.storage_dir.mkdir(parents=True, exist_ok=True)
 
-        temporary = self.storage_dir / f".{task_id}.{uuid.uuid4().hex}.tmp"
-        content = json.dumps(task_state, ensure_ascii=False, indent=2)
+        temporary = self.storage_dir / (
+            f".{task_id}.{uuid.uuid4().hex}.tmp"
+        )
+
+        content = json.dumps(
+            task_state,
+            ensure_ascii=False,
+            indent=2,
+        )
 
         try:
             with temporary.open("w", encoding="utf-8") as file:
@@ -64,18 +78,27 @@ class TaskStorage:
         target = self._task_path(task_id)
 
         if not target.is_file():
-            raise FileNotFoundError(f"任务不存在：{task_id}")
+            raise FileNotFoundError(
+                f"任务不存在：{task_id}"
+            )
 
         try:
-            data = json.loads(target.read_text(encoding="utf-8"))
+            data = json.loads(
+                target.read_text(encoding="utf-8")
+            )
 
         except json.JSONDecodeError as exc:
             raise ValueError(
                 f"任务文件 JSON 格式损坏：{task_id}"
             ) from exc
 
-        if not isinstance(data, dict) or data.get("task_id") != task_id:
-            raise ValueError(f"任务文件内容无效：{task_id}")
+        if (
+            not isinstance(data, dict)
+            or data.get("task_id") != task_id
+        ):
+            raise ValueError(
+                f"任务文件内容无效：{task_id}"
+            )
 
         return data
 
@@ -88,13 +111,13 @@ class TaskStorage:
         tasks = []
 
         for task_file in self.storage_dir.glob("*.json"):
+
             task_id = task_file.stem
 
             try:
                 task = self.load(task_id)
 
             except (ValueError, OSError):
-                # 跳过损坏或不可读取的任务，不影响其他历史任务。
                 continue
 
             tasks.append(task)
@@ -104,3 +127,15 @@ class TaskStorage:
             key=lambda item: item.get("updated_at", ""),
             reverse=True,
         )
+
+    def delete(self, task_id: str) -> None:
+        """删除指定任务记录，不会删除 Agent 修改过的项目文件。"""
+
+        target = self._task_path(task_id)
+
+        if not target.is_file():
+            raise FileNotFoundError(
+                f"任务不存在：{task_id}"
+            )
+
+        target.unlink()

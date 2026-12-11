@@ -1,74 +1,68 @@
 
-# Task Storage 模块学习笔记
+# Task Storage 模块说明
 
 对应源码：`src/mini_agent/task_storage.py`
 
-## 1. 文件作用
+## 1. 模块职责
 
-TaskStorage 负责把任务状态保存到本地 JSON 文件，并在程序重新启动后读取历史任务。
+TaskStorage 负责把 Coding Task 的完整状态保存到本地 JSON 文件，并在程序重新启动后读取历史任务。
 
-它只处理数据的保存、读取和列表，不负责决定任务是否完成，也不负责执行任务。
+它只负责数据持久化，不决定任务如何规划、执行或恢复。
 
-默认保存目录是项目根目录下的 `data/tasks/`，每个任务对应一个 `<task_id>.json` 文件。
+默认目录为项目根目录下的 `data/tasks/`，每个任务对应一个 `<task_id>.json` 文件。
 
-## 2. 核心类
+普通 Chat 会话单独保存在该目录的 `conversations/` 子目录，由 ConversationStorage 管理。
 
-### TaskStorage
-
-初始化时可以指定 `storage_dir`，不指定则使用默认任务目录。
-
-测试中可以传入临时目录，避免测试数据写入真实项目。
+## 2. 核心方法
 
 ### save(task_state)
 
-接收完整任务字典，使用 JSON 保存。
-
-保存时先写入临时文件，再使用 `os.replace()` 替换目标文件，避免程序在写入一半时留下损坏的正式任务文件。
+接收完整任务字典。先写入随机临时文件，flush 并 fsync，再通过 os.replace() 原子替换正式 JSON，降低进程中断时留下半份文件的风险。
 
 ### load(task_id)
 
-根据任务 ID 读取 JSON。
+任务 ID 必须符合 32 位十六进制格式，随后读取并解析对应 JSON。
 
-任务 ID 必须符合 32 位十六进制 UUID 格式，防止将 `../` 等路径片段拼进文件名。
+文件不存在或 JSON 损坏时明确抛出异常。
 
 ### list_tasks()
 
-读取目录下所有有效任务，跳过损坏或不可读取的文件，并按更新时间倒序排列。
+只扫描任务目录顶层的 `*.json`，跳过损坏或不可读取的记录，并按 updated_at 倒序排列。
+
+不会扫描 conversations/ 子目录。
+
+### delete(task_id)
+
+校验任务 ID 后删除对应任务 JSON。
+
+如果任务不存在，抛出 FileNotFoundError。
+
+该操作只删除任务记录，不会撤销或删除 Agent 修改过的项目文件。
 
 ## 3. 数据流
 
 ```text
 TaskManager
-    ↓ save(state)
+   │ save(state) / load(task_id)
+   ▼
 TaskStorage
-    ↓ JSON 序列化
+   │ JSON 序列化 / 反序列化
+   ▼
 data/tasks/<task_id>.json
-
-程序重新启动
-    ↓
-TaskStorage.load(task_id)
-    ↓ JSON 反序列化
-TaskManager 恢复内存状态
 ```
 
-## 4. 关键 Python 知识
+## 4. 关键 Python 概念
 
-- pathlib.Path：跨平台处理文件路径。
-- json.dumps() / json.loads()：字典与 JSON 之间转换。
-- uuid.uuid4()：生成唯一任务 ID 和临时文件名。
+- pathlib.Path：跨平台路径处理。
+- json.dumps() / json.loads()：Python 字典与 JSON 转换。
+- uuid.uuid4()：生成临时文件名。
+- os.fsync()：请求将文件内容刷新到存储设备。
 - os.replace()：原子替换目标文件。
-- os.fsync()：请求操作系统将文件内容刷新到存储设备。
-- TemporaryDirectory：在单元测试中创建隔离的临时目录。
 
-## 5. 安全与边界
+## 5. 安全与限制
 
-- 默认任务记录放在项目内部的 data/tasks/。
-- .gitignore 会忽略任务数据，防止运行记录意外提交到 Git。
-- 任务 ID 在拼接路径前会经过格式验证。
-- 损坏的任务文件不会阻止其他有效任务被列出。
+任务 ID 在路径拼接前经过严格格式校验，避免 ../ 等路径片段。
 
-## 6. 当前局限
+当前采用本地 JSON 文件，适合单进程个人项目，不支持多进程并发写入或数据库事务。
 
-当前使用本地 JSON 文件，适合单进程、个人项目和轻量任务记录。
-
-暂不支持多进程并发写入、数据库事务或远程任务同步。
+任务记录可能包含任务描述、代码上下文和执行结果，应避免提交到 Git 或公开分享。

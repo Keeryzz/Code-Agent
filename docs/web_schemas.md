@@ -1,170 +1,48 @@
-
-# Web API 数据结构（schemas.py）
+# Web Schemas：API 数据结构
 
 ## 1. 模块职责
 
-`src/mini_agent/web/schemas.py` 定义 Web API 使用的请求模型和响应模型。
+`src/mini_agent/web/schemas.py` 使用 Pydantic 定义 Web API 的请求体和响应体。它处于 HTTP 边界：负责验证外部输入、限制字段范围，并约束返回数据形状；不负责调用 Agent 或读写文件。
 
-它不负责执行 Agent，也不处理 HTTP 路由。它的主要职责是在用户请求进入业务层之前验证数据，并统一 API 的输入输出格式。
+## 2. 普通对话结构
 
-本模块使用 Pydantic 和 FastAPI 的数据验证机制。
+### `ChatRequest`
 
-## 2. 为什么需要数据模型
+- `message`：必填，长度 1–20000，验证器会去除首尾空白并拒绝空字符串。
+- `conversation_id`：可选；为空代表创建新会话，提供时代表继续已有会话。
+- `allow_file_writes`：是否允许 Agent 使用写文件工具，默认关闭。
+- `extra="forbid"`：拒绝未定义字段，避免客户端拼错字段却被静默忽略。
 
-浏览器向后端发送 JSON，例如：
+### `ChatResponse`
 
-```json
-{
-  "message": "分析项目结构",
-  "allow_file_writes": false
-}
-```
+返回 `response`、`conversation_id` 和 `title`。客户端必须保存返回的会话 ID，后续消息才能进入同一个上下文。
 
-后端不能直接假设用户一定发送了正确的数据。
+## 3. 统一历史结构
 
-例如，用户可能发送：
+- `ConversationListResponse`：`conversations` 数组，元素包含 ID、类型、标题、状态和时间等摘要字段。
+- `ConversationDetailResponse`：`conversation` 对象，普通 Chat 包含消息数组；Coding Task 还包含步骤、步骤结果、任务状态和报告。
+- `ConversationDeleteResponse`：返回 `deleted` 和被删除的 ID。
 
-- 空字符串；
-- 缺少必要字段；
-- 错误的数据类型；
-- 超出限制的重新规划次数；
-- 后端没有定义的额外字段。
+这里使用 `dict[str, Any]` 保存详情，是因为 Chat 记录与 Coding Task 结构不同；它们只在历史 API 层统一，不强行抹平底层数据差异。
 
-Pydantic 模型负责在请求进入业务逻辑之前检查这些内容。
+## 4. 兼容的 Coding Task 结构
 
-## 3. 请求模型
+`TaskRunRequest`、`TaskResumeRequest`、`TaskRunResponse`、`TaskListResponse`、`TaskDetailResponse` 保留旧字段和旧 API。`max_replans` 限制在 0–2，任务文本同样限制长度并拒绝空白输入。
 
-### ChatRequest
+## 5. 健康检查
 
-普通对话请求。
+`HealthResponse` 仅包含服务状态和服务名称，不触发模型请求。
 
-字段：
+## 6. Python / Pydantic 知识
 
-- `message`：用户输入，长度限制为 1 到 20000。
-- `allow_file_writes`：是否允许本次对话修改项目文件，默认 `False`。
-
-`validate_message()` 会去除首尾空格，并拒绝纯空白内容。
-
-### TaskRunRequest
-
-创建并执行 Coding Task 的请求。
-
-字段：
-
-- `task`：任务描述。
-- `allow_file_writes`：文件写入授权，默认关闭。
-- `max_replans`：最大重新规划次数，范围为 0 到 2，默认 2。
-
-它与现有 `Agent.plan_and_execute()` 的参数保持一致。
-
-### TaskResumeRequest
-
-恢复历史任务的请求。
-
-字段：
-
-- `allow_file_writes`：恢复过程中是否允许修改文件。
-- `max_replans`：恢复执行期间允许的最大重新规划次数。
-
-恢复任务不会自动继承之前的写入授权。每次恢复都必须重新明确授权。
-
-## 4. 响应模型
-
-### ChatResponse
-
-包含 Agent 返回的文本：
-
-- `response`
-
-### TaskRunResponse
-
-包含：
-
-- `task_id`：任务唯一 ID。
-- `status`：任务状态。
-- `report`：Agent 生成的执行报告。
-- `task`：完整任务状态。
-
-### TaskListResponse
-
-包含任务摘要列表：
-
-- `tasks`
-
-### TaskDetailResponse
-
-包含指定任务的完整状态：
-
-- `task`
-
-### HealthResponse
-
-包含：
-
-- `status`
-- `service`
-
-## 5. 输入验证原理
-
-`Field` 用于声明字段约束。
-
-例如：
-
-```python
-max_replans: int = Field(default=2, ge=0, le=2)
-```
-
-表示：
-
-- 默认值为 2；
-- 最小值为 0；
-- 最大值为 2。
-
-`field_validator` 用于编写额外验证逻辑。
-
-`ConfigDict(extra="forbid")` 表示拒绝模型未定义的字段。
-
-验证失败时，FastAPI 会返回 HTTP 422，不会调用 Agent。
-
-## 6. 模块关系
-
-```text
-浏览器 JSON
-    |
-    v
-FastAPI 路由
-    |
-    v
-Pydantic 请求模型
-    |
-    | 验证通过
-    v
-AgentService
-    |
-    v
-现有 Agent
-```
-
-响应则通过响应模型进行格式约束。
+- `BaseModel` 将普通 Python 类变成带验证能力的数据模型。
+- `Field` 用于声明长度和数值范围。
+- `field_validator` 在模型创建时执行自定义校验。
+- `ConfigDict(extra="forbid")` 控制未知字段策略。
+- `str | None` 表示字段可以是字符串或 `None`，适合表达“可选会话 ID”。
 
 ## 7. 测试
 
-对应测试文件：
+`tests/test_web_app.py` 验证原有请求校验和任务路由。
 
-`tests/test_web_app.py`
-
-重点测试：
-
-- 空输入；
-- 未知字段；
-- 参数范围；
-- 请求字段传递；
-- 响应结构。
-
-## 8. 当前限制
-
-- 单次输入最大长度为 20000 个字符。
-- 最大重新规划次数为 2。
-- 第一版不支持文件上传。
-- 第一版不支持流式输出。
-- 文件写入授权默认关闭。
+`tests/test_conversation_api.py` 验证新的会话 ID、统一历史路由和消息持久化功能。

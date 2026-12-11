@@ -1,204 +1,83 @@
-
-# Web 业务服务（service.py）
+# Web Service：Agent 业务服务层
 
 ## 1. 模块职责
 
-`src/mini_agent/web/service.py` 是 Web 层和现有 Agent 之间的业务适配层。
+`src/mini_agent/web/service.py` 是 FastAPI 路由与核心 Agent 之间的业务适配层。它不负责解析 HTTP 请求，也不直接编写页面，而是统一处理：
 
-它负责：
+- Agent 和本地存储的延迟初始化；
+- 普通 Chat 会话的创建、上下文隔离和消息持久化；
+- Coding Task 的执行结果、标题和可见消息持久化；
+- Chat 与 Coding Task 的统一历史列表、详情和删除；
+- 保留原有任务 API 所需的 `list_tasks()`、`get_task()` 等兼容方法。
 
-- 初始化应用配置；
-- 创建和管理 Agent 实例；
-- 调用 Agent 的对话、任务执行和恢复接口；
-- 读取任务列表和任务详情；
-- 避免多个 Web 请求同时操作同一个 Agent。
+这样做的好处是：HTTP 层只负责接收参数和返回数据，Agent 继续专注于推理和工具执行，历史管理集中在 Service 中。
 
-它不负责 HTTP 路由，也不重新实现 Agent Loop。
+## 2. 初始化与依赖关系
 
-## 2. 为什么需要 Service
+`AgentService.__init__()` 接收可选的 `AppConfig` 和 Agent。测试时可以注入临时配置目录与 Fake Agent；正常运行时则由 `_ensure_runtime()` 延迟创建：
 
-如果把 Agent 的创建和业务逻辑全部写在 FastAPI 路由中，路由就会同时承担：
+- `TaskStorage(config.tasks_dir)`：保存 Coding Task；
+- `ConversationStorage(config.tasks_dir / "conversations")`：保存普通 Chat；
+- `Agent(task_storage=...)`：执行对话和代码任务。
 
-- HTTP 参数处理；
-- 配置加载；
-- Agent 初始化；
-- 任务执行；
-- 任务存储访问；
-- 异常处理。
+`_require_model_access()` 会先初始化运行环境，再检查 API Key。读取历史记录不需要调用模型，因此历史查询方法只初始化存储，不检查 API Key。
 
-这会让 API 层和 Agent 内部实现紧密耦合。
+## 3. 普通对话：`chat_conversation()`
 
-因此增加 `AgentService`，让路由只负责调用业务方法。
+输入：用户消息、可选 `conversation_id`、文件写入权限。
 
-## 3. AgentService
+输出：`conversation_id`、标题 `title`、模型回答 `response`。
 
-### 初始化
+执行逻辑：
 
-```python
-AgentService(
-    config=None,
-    agent=None,
-)
-```
+1. 没有会话 ID 时创建新会话；有 ID 时读取对应 JSON，错误 ID 或不存在的会话会明确报错。
+2. 从历史记录中提取之前已经完成的 `user` 和 `assistant` 消息。
+3. 先把当前用户消息写入 JSON。这样即使模型调用失败，用户输入也不会丢失。
+4. 对真正的 Agent 实例，临时将 `agent.messages` 设置为 system prompt + 当前会话历史，然后调用 `Agent.chat()`。
+5. 成功后保存 assistant 最终回答；失败时不伪造回答。
+6. 在 `finally` 中将 Agent 的内存消息重置为 system prompt，防止不同会话串线。
 
-允许传入配置和 Agent 实例。
+这里仅持久化用户可见的 user/assistant 消息，不保存模型隐藏推理或工具调用内部上下文。Agent 在一次请求内部仍可正常使用工具；下一次请求会从该会话保存的可见对话重建上下文。
 
-正常运行时会按需初始化；测试时可以传入 Mock Agent，避免真实调用模型。
+旧 `chat()` 方法仍保留，供不需要持久化会话的旧调用方使用。
 
-### `_ensure_runtime()`
+## 4. Coding Task 历史
 
-负责延迟初始化：
+`run_task()` 调用 `Agent.plan_and_execute()`，然后读取 Agent 当前任务状态。Service 在原任务状态上补充：
 
-1. 加载应用配置；
-2. 创建 `TaskStorage`；
-3. 创建现有 `Agent`。
+- `type: "task"`；
+- 根据用户请求生成的 `title`；
+- `messages`：用户任务请求和 Agent 最终报告；
+- `report`：最近一次任务报告。
 
-Agent 使用现有 `TaskStorage`，任务仍保存在原有任务目录中。
+最后通过 `TaskStorage.save()` 保存扩展后的状态。任务步骤及每一步的结果仍由原 TaskManager 保存，不改变其执行机制。
 
-延迟初始化的好处是：只查看健康状态时，不需要创建 Agent；只查看任务时，也不需要调用模型。
+`resume_task()` 在原任务历史后追加“继续执行这个任务。”和本次报告。历史详情因此能保留多次恢复的可见结果。
 
-### `_require_model_access()`
+## 5. 统一历史方法
 
-在需要模型调用的操作前检查 API Key。
+- `list_conversations()`：合并普通会话摘要和任务摘要，按 `updated_at` 倒序排列。
+- `get_conversation(id)`：`chat-` 前缀的 ID 从 ConversationStorage 读取；其他 ID 按任务 ID 从 TaskStorage 读取。
+- `delete_conversation(id)`：根据 ID 类型删除对应 JSON。
 
-以下操作需要模型：
+旧任务没有 `title` 或 `messages` 时，详情读取阶段会根据 `user_request`/`goal` 补出标题和用户消息，避免要求用户手动迁移旧文件。新字段在下一次任务保存时会写入文件。
 
-- `chat()`
-- `run_task()`
-- `resume_task()`
+删除历史只删除 JSON 记录，不会撤销 Agent 对项目文件的修改。
 
-以下操作不需要模型：
+## 6. 并发与锁
 
-- `list_tasks()`
-- `get_task()`
+Service 使用 `RLock` 将 Agent 操作和历史写入串行化。原因是当前 Agent 实例的 `messages` 和 TaskManager 当前任务状态都是可变共享状态；如果两个请求同时使用同一个 Agent，可能发生上下文或任务状态交叉。当前版本优先保证正确性，后续如需并发执行，应先为每个会话/任务隔离 Agent 状态。
 
-### `chat()`
+## 7. 与其他模块的关系
 
-调用：
+- `Agent`：负责 LLM 调用、工具循环、任务规划和步骤执行。
+- `ConversationStorage`：负责普通 Chat JSON 的读写。
+- `TaskStorage`：负责 Coding Task JSON 的读写。
+- `web.schemas`：定义 API 的输入输出结构。
+- `web.app`：调用本 Service 并将异常映射为 HTTP 状态码。
 
-```python
-Agent.chat()
-```
+## 8. 测试
 
-不实现第二套对话循环。
+`tests/test_web_service.py` 覆盖旧 chat 委托、任务执行与恢复等兼容功能。
 
-### `run_task()`
-
-调用：
-
-```python
-Agent.plan_and_execute()
-```
-
-完成后通过：
-
-```python
-Agent.get_task_state()
-```
-
-读取当前任务状态。
-
-Service 返回任务 ID、状态、执行报告和完整任务状态。
-
-### `resume_task()`
-
-调用：
-
-```python
-Agent.resume_task()
-```
-
-任务恢复、步骤检查和恢复规则继续由现有 Agent 与 TaskManager 负责。
-
-### `list_tasks()`
-
-调用：
-
-```python
-Agent.list_tasks()
-```
-
-返回已有任务摘要，不需要模型 API Key。
-
-### `get_task()`
-
-调用：
-
-```python
-TaskStorage.load()
-```
-
-读取指定任务的完整 JSON 状态。
-
-## 4. 为什么使用线程锁
-
-Agent 并不是完全无状态的对象。
-
-它内部保存：
-
-- 对话历史 `messages`；
-- 当前任务管理器 `task_manager`；
-- 工具注册表；
-- Planner 等组件。
-
-如果两个 HTTP 请求同时操作同一个 Agent，可能出现状态互相干扰的问题。
-
-因此使用：
-
-```python
-self._lock = RLock()
-```
-
-每个业务方法在执行时获取锁。
-
-第一版选择串行执行，优先保证状态一致性，而不是追求并发吞吐量。
-
-## 5. 与其他模块的关系
-
-```text
-FastAPI app.py
-      |
-      v
-AgentService
-      |
-      +------ config.py
-      |
-      +------ task_storage.py
-      |
-      v
-    Agent
-      |
-      +------ Planner
-      |
-      +------ TaskManager
-      |
-      +------ ToolRegistry
-      |
-      +------ ProjectAnalyzer
-```
-
-Service 只负责衔接，不替代现有模块。
-
-## 6. 测试
-
-对应测试文件：
-
-`tests/test_web_service.py`
-
-使用 Mock Agent 验证：
-
-- 方法调用；
-- 参数传递；
-- 任务状态读取；
-- API Key 检查；
-- 任务存储访问。
-
-这些测试不需要真实模型 API。
-
-## 7. 当前限制
-
-- 一个 Web 进程使用一个 Agent 实例。
-- 同一 Agent 的业务操作通过锁串行执行。
-- 第一版不支持多用户隔离。
-- 第一版不支持多个 Agent 并行处理任务。
-- 任务持久化仍使用现有 JSON 文件方案。
+`tests/test_conversation_api.py` 覆盖普通会话持久化、同会话上下文恢复、Agent 内存上下文清理、模型失败时保留用户消息、统一历史合并和删除。

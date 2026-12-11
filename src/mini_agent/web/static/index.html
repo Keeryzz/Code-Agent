@@ -1,0 +1,151 @@
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#111827">
+    <title>Code Agent</title>
+    <link rel="stylesheet" href="/static/styles.css">
+    <script src="/static/app.js" defer></script>
+</head>
+<body>
+    <div class="app-shell">
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="brand-icon">C</div>
+                <div>
+                    <div class="brand-name">Code Agent</div>
+                    <div class="brand-subtitle">Local Coding Assistant</div>
+                </div>
+            </div>
+
+            <button id="new-chat-button" class="new-task-button">
+                <span>＋</span> 新建任务
+            </button>
+
+            <div class="sidebar-section">
+                <div class="section-heading">工作区</div>
+                <button id="chat-mode-button" class="nav-button active">
+                    <span>◉</span> 普通对话
+                </button>
+                <button id="task-mode-button" class="nav-button">
+                    <span>▤</span> Coding Task
+                </button>
+            </div>
+
+            <div class="sidebar-section task-history-section">
+                <div class="section-heading">
+                    <span>历史任务</span>
+                    <button id="refresh-tasks-button" class="icon-button"
+                            title="刷新任务">↻</button>
+                </div>
+                <div id="task-list" class="task-list">
+                    <div class="empty-hint">正在加载任务……</div>
+                </div>
+            </div>
+
+            <div class="sidebar-footer">
+                <div class="connection-indicator">
+                    <span id="connection-dot" class="status-dot"></span>
+                    <span id="connection-text">正在连接服务</span>
+                </div>
+                <div class="version-label">Code Agent · v0.2.0</div>
+            </div>
+        </aside>
+
+        <main class="main-panel">
+            <header class="topbar">
+                <div>
+                    <div id="page-title" class="page-title">普通对话</div>
+                    <div id="page-subtitle" class="page-subtitle">
+                        与 Code Agent 讨论代码和项目问题
+                    </div>
+                </div>
+
+                <div class="topbar-status">
+                    <span class="status-dot"></span>
+                    本机运行
+                </div>
+            </header>
+
+            <section class="workspace">
+                <div id="welcome-panel" class="welcome-panel">
+                    <div class="welcome-icon">⌘</div>
+                    <h1>让 Code Agent 帮你处理代码</h1>
+                    <p>
+                        你可以先通过普通对话分析项目，
+                        也可以创建 Coding Task 让 Agent 规划并执行任务。
+                    </p>
+                    <div class="welcome-tips">
+                        <div class="tip-card">
+                            <div class="tip-icon">⌕</div>
+                            <strong>分析项目</strong>
+                            <span>理解目录结构、检查代码问题</span>
+                        </div>
+                        <div class="tip-card">
+                            <div class="tip-icon">▤</div>
+                            <strong>执行任务</strong>
+                            <span>拆解步骤并逐步完成编程任务</span>
+                        </div>
+                        <div class="tip-card">
+                            <div class="tip-icon">↻</div>
+                            <strong>恢复任务</strong>
+                            <span>查看历史任务并继续未完成的工作</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="conversation" class="conversation hidden"
+                     aria-live="polite"></div>
+
+                <div id="task-detail-panel" class="task-detail-panel hidden"></div>
+            </section>
+
+            <section class="composer-section">
+                <div class="settings-row">
+                    <label class="write-setting" for="allow-file-writes">
+                        <input type="checkbox" id="allow-file-writes">
+                        <span>允许 Agent 修改项目文件</span>
+                    </label>
+
+                    <label class="replan-setting" for="max-replans">
+                        最大重规划次数
+                        <select id="max-replans">
+                            <option value="0">0</option>
+                            <option value="1">1</option>
+                            <option value="2" selected>2</option>
+                        </select>
+                    </label>
+                </div>
+
+                <form id="composer-form" class="composer">
+                    <textarea
+                        id="message-input"
+                        rows="3"
+                        maxlength="20000"
+                        placeholder="描述你希望 Code Agent 帮你完成的事情……"
+                        required
+                    ></textarea>
+
+                    <div class="composer-bottom">
+                        <div id="composer-hint" class="composer-hint">
+                            Enter 发送，Shift + Enter 换行
+                        </div>
+                        <button id="send-button" type="submit"
+                                class="send-button">
+                            发送 <span>↑</span>
+                        </button>
+                    </div>
+                </form>
+
+                <div class="security-note">
+                    文件写入默认关闭。只有主动勾选后，Agent 才会获得本次请求的写入授权。
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <div id="toast" class="toast hidden" role="alert"></div>
+</body>
+</html>

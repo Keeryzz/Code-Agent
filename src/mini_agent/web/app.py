@@ -1,8 +1,12 @@
 
-"""FastAPI 应用入口和 HTTP 路由。"""
+"""FastAPI 应用入口、HTTP 路由和静态前端页面。"""
+
+from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from mini_agent.web.schemas import (
     ChatRequest,
@@ -15,6 +19,10 @@ from mini_agent.web.schemas import (
     TaskRunResponse,
 )
 from mini_agent.web.service import AgentService
+
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+INDEX_FILE = STATIC_DIR / "index.html"
 
 
 def _raise_api_error(exc: Exception) -> None:
@@ -57,11 +65,30 @@ def create_app(service: AgentService | None = None) -> FastAPI:
 
     application = FastAPI(
         title="Code Agent API",
-        description="本机 Code Agent 的 HTTP 接口",
+        description="本机 Code Agent 的 HTTP 接口和 Web 前端",
         version="0.2.0",
     )
 
     application.state.agent_service = service or AgentService()
+
+    # 静态资源统一通过 /static/ 路径访问。
+    application.mount(
+        "/static",
+        StaticFiles(directory=str(STATIC_DIR)),
+        name="static",
+    )
+
+    @application.get("/", include_in_schema=False)
+    def frontend():
+        """返回 Web 前端首页。"""
+
+        if not INDEX_FILE.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail="Web 前端文件不存在",
+            )
+
+        return FileResponse(INDEX_FILE)
 
     @application.get(
         "/api/health",

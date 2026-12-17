@@ -1,145 +1,48 @@
-
 # Web 前端 CSS 样式说明
 
 对应源码：`src/mini_agent/web/static/styles.css`
 
-## 1. 模块定位
+## 1. 模块职责
 
-`styles.css` 负责 Code Agent Web 页面外观和布局。
+CSS 负责页面布局、颜色、消息样式、分组历史列表、任务详情和响应式适配，不包含 API 或 Agent 业务逻辑。
 
-它不包含业务逻辑，也不参与 API 通信。
+## 2. 页面布局
 
-主要负责：
+`.app-shell` 使用 Flexbox 将页面分成左侧 `.sidebar` 和右侧 `.main-panel`。主区域再分为顶部栏、可滚动工作区和底部输入区。
 
-- 页面整体布局
-- 左侧导航栏
-- 聊天消息样式
-- 任务详情样式
-- 输入区域
-- 执行设置
-- 移动端布局
+`:root` 定义全局颜色变量，便于统一调整主题。
 
-## 2. CSS 变量
+## 3. 分组历史列表
 
-文件开头使用 `:root` 定义全局颜色：
+`.history-groups` 是历史区域的滚动容器，内部包含两个 `.history-group`：
 
-```css
-:root {
-    --sidebar: #111827;
-    --primary: #2563eb;
-    --border: #e5e7eb;
-    --muted: #6b7280;
-}
-```
+- 普通对话历史组；
+- Coding Task 历史组。
 
-CSS 自定义属性可以在多个选择器中重复使用。
+`.history-group-title` 用于区分两组记录。`.history-item` 是一条历史记录容器，内部包含打开按钮、标题、类型/状态和删除按钮。`.selected` 用于突出当前选中记录。删除按钮在鼠标悬停或键盘聚焦时突出显示。
 
-如果以后需要统一修改主题色，只需要调整变量。
+分组的目的在于让普通对话历史和任务历史在视觉与 DOM 结构上保持分离，避免用户把任务报告误认为普通聊天消息。
 
-## 3. 整体布局
+## 4. Markdown 内容
 
-### `.app-shell`
+`.message-content` 和 `.markdown-content` 统一控制渲染后的 Markdown。标题、段落、列表、行内代码和代码块分别设置间距与字体。
 
-使用 Flexbox 把页面分为：
+代码块采用深色背景并允许横向滚动，避免长代码撑开页面。行内代码采用浅色背景。
 
-- `.sidebar`
-- `.main-panel`
+CSS 只负责样式；真正的 HTML 安全转义由 `app.js` 的 `renderMarkdown()` 完成。
 
-侧边栏固定宽度，主工作区占用剩余空间。
+## 5. Coding Task 详情
 
-### `.main-panel`
+`.task-history-messages` 显示任务请求和任务历史消息；`.task-report` 显示最近报告；`.task-steps`、`.step-item` 和 `.step-result` 展示执行步骤及结果。这些样式只应用于独立的任务详情面板，不用于普通聊天消息区。
 
-内部也是 Flex 布局：
+## 6. 响应式设计
 
-- `.topbar`
-- `.workspace`
-- `.composer-section`
+通过 `max-width: 760px` 和 `max-width: 520px` 调整窄屏布局。窄屏下侧栏压缩，历史列表保留滚动区域，隐藏非必要的删除按钮和状态区域。
 
-工作区占据剩余高度，输入区域保持在页面底部。
+## 7. 与其他文件的关系
 
-## 4. 聊天消息布局
+- `index.html` 定义 CSS 类和页面元素；
+- `app.js` 动态添加/移除 `.hidden`、`.selected` 等类，并分别填充两组历史；
+- `styles.css` 决定这些类的显示效果。
 
-`.message` 使用 Flexbox 布局。
-
-`.message.user` 使用 `flex-direction: row-reverse`，让用户消息显示在右侧。
-
-`.message-content` 使用：
-
-```css
-white-space: pre-wrap;
-overflow-wrap: anywhere;
-```
-
-前者保留换行，后者避免很长的字符串撑破聊天区域。
-
-## 5. 任务详情
-
-任务详情由以下类控制：
-
-- `.task-detail-panel`
-- `.task-detail-header`
-- `.task-report`
-- `.task-steps`
-- `.step-item`
-
-报告区域使用 `white-space: pre-wrap`，保留 Agent 返回文本中的换行。
-
-## 6. 执行设置和输入框
-
-`.settings-row` 使用 Flexbox 排列写入授权和重规划次数。
-
-`.composer` 是输入框容器。
-
-`:focus-within` 可以在输入框或其子元素获得焦点时改变外层边框，提供交互反馈。
-
-## 7. 状态样式
-
-`.hidden` 用于切换欢迎页、聊天区和任务详情。
-
-`.status-dot`、`.online`、`.offline` 用于显示后端连接状态。
-
-`.selected` 用于标记当前选中的历史任务。
-
-这些类由 JavaScript 动态添加或移除。
-
-## 8. 响应式设计
-
-文件使用两个媒体查询：
-
-- `max-width: 760px`
-- `max-width: 520px`
-
-屏幕变窄时：
-
-- 减小侧边栏宽度。
-- 调整主区域间距。
-- 欢迎页卡片改为单列。
-- 隐藏部分非核心导航信息。
-
-第一版优先保证桌面端体验，移动端提供基本适配。
-
-## 9. 样式与逻辑的分工
-
-CSS 只决定元素如何显示。
-
-例如：
-
-```javascript
-elements.welcome.classList.add("hidden");
-```
-
-负责改变元素的 class。
-
-```css
-.hidden {
-    display: none !important;
-}
-```
-
-负责决定添加该 class 后元素不再显示。
-
-这体现了前端常见的职责分离：
-
-- HTML：结构
-- CSS：表现
-- JavaScript：交互
+因此，HTML 的 ID、JavaScript 选择器和 CSS 类名需要保持一致。

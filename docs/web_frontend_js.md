@@ -1,238 +1,95 @@
-
 # Web 前端 JavaScript 逻辑说明
 
 对应源码：`src/mini_agent/web/static/app.js`
 
-## 1. 模块定位
+## 1. 模块职责
 
-`app.js` 负责浏览器端的交互和 API 通信。
+`app.js` 是浏览器端交互控制器，负责读取用户输入、调用 FastAPI、维护当前会话状态、展示历史记录和渲染 Agent 回复。它不执行 Agent、不调用 LLM，也不直接读写项目文件。
 
-它不负责执行 Agent，不负责调用 LLM，也不直接读写项目文件。
+前端包含两种彼此独立的使用模式：
 
-它的职责是：
+- **普通对话（Chat）**：按日常 AI 聊天方式显示用户消息和 Agent 的最终回复；
+- **Coding Task**：展示任务状态、执行步骤、步骤结果和任务报告。
 
-1. 获取用户输入。
-2. 读取页面设置。
-3. 调用 FastAPI 接口。
-4. 处理 API 响应。
-5. 更新聊天界面。
-6. 加载和显示历史任务。
-7. 发起任务恢复请求。
+两种模式可以共用后端历史 API，但不能把任务步骤、任务状态或任务报告混进普通聊天消息区。
 
-真正的 Agent 执行逻辑仍在 Python 后端。
+## 2. 前端状态
 
-## 2. 整体结构
+`state` 保存：
 
-JavaScript 主要分为以下几组功能。
+- `mode`：当前工作模式，`chat` 或 `task`；
+- `busy`：是否正在等待后端；
+- `currentConversationId`：当前普通会话 ID 或任务 ID；
+- `currentConversationType`：当前记录类型；
+- `conversations`：后端返回的统一历史摘要数组。
 
-### 2.1 页面元素与状态
-
-`elements` 保存 HTML 元素引用，避免在每个函数中重复查找 DOM。
-
-`state` 保存前端运行状态：
-
-| 字段 | 含义 |
-|---|---|
-| `mode` | 当前是 chat 还是 task 模式 |
-| `busy` | 是否正在等待请求 |
-| `currentTaskId` | 当前选中的任务 ID |
-| `tasks` | 最近加载的任务列表 |
-
-这是一个简单的前端状态管理方式。
-
-当前没有引入 React 等框架，因此由普通 JavaScript 对象保存状态。
+当前记录 ID 还会写入浏览器 `localStorage`。页面刷新时先重新请求后端历史列表，再尝试恢复上次打开的记录。历史正文仍以服务器 JSON 为准，浏览器只保存最后打开的 ID。
 
 ## 3. API 通信
 
-### `apiRequest(path, options)`
+`apiRequest(path, options)` 统一封装 `fetch`、JSON 解析和错误处理。
 
-统一发送 HTTP 请求。
+主要接口：
 
-输入：
+| 操作 | API |
+|---|---|
+| 普通对话 | `POST /api/chat` |
+| 历史列表 | `GET /api/conversations` |
+| 历史详情 | `GET /api/conversations/{id}` |
+| 删除历史 | `DELETE /api/conversations/{id}` |
+| 创建任务 | `POST /api/tasks` |
+| 恢复任务 | `POST /api/tasks/{id}/resume` |
 
-- `path`：API 路径。
-- `options`：HTTP 方法、请求体等参数。
+普通对话每次请求都会传递 `conversation_id`。首次请求没有 ID，后端创建会话并返回 ID；后续请求复用这个 ID。普通对话消息由后端持久化为 `user` 和 `assistant` 两种角色，前端只渲染这两类消息。
 
-输出：
+## 4. 普通对话与任务历史分离
 
-- 成功：解析后的 JSON 数据。
-- 失败：抛出包含后端错误信息的 Error。
+`renderHistoryList()` 将统一历史数组拆分为两组：
 
-所有 API 请求都通过这个函数发送，避免每个业务函数重复实现 fetch 和错误处理。
+- `type` 不等于 `task` 的记录放入 `chat-history-list`；
+- `type=task` 的记录放入 `task-history-list`。
 
-### `checkHealth()`
+`renderHistoryItems()` 负责渲染单组历史的打开按钮、标题、类型/状态和删除按钮。两组历史有各自独立的 DOM 容器，因此任务记录不会作为普通对话记录出现，也不会在普通聊天消息区显示任务报告。
 
-调用：
+点击普通对话历史时，`openConversation()` 恢复 `messages` 并显示 `conversation` 面板；点击 Coding Task 历史时，显示独立的 `task-detail-panel`。两种数据仍由统一历史接口管理，分离的是界面展示，不会丢失后端原有任务数据。
 
-`GET /api/health`
+`deleteConversation()` 在删除前使用 `window.confirm()` 二次确认。删除成功后刷新历史；如果删除的是当前记录，则清空当前界面和最后打开 ID。
 
-用来检查后端是否可用，并更新侧边栏连接状态。
+## 5. Markdown 安全渲染
 
-## 4. 聊天消息
+`renderMarkdown()` 是一个轻量 Markdown 渲染器，支持：
 
-### `addMessage(role, content)`
+- 标题；
+- 粗体、斜体；
+- 有序列表、无序列表；
+- 行内代码；
+- fenced code block；
+- 段落和换行。
 
-负责向聊天区域添加消息。
+安全原则是先使用 `escapeHTML()` 转义原始文本，再将受支持的 Markdown 语法转换为固定 HTML 标签。模型内容中的 `<script>`、事件属性等不会作为原始 HTML 插入页面。
 
-`role` 区分用户和 Agent：
+行内代码先被提取到临时占位符，完成普通文本 Markdown 处理后再恢复，避免代码中的下划线、星号等字符被误判为斜体或粗体。代码块内容单独转义后放入 `pre/code`。
 
-- `user`
-- `assistant`
+这是有意控制范围的轻量实现，不支持完整 CommonMark、表格、图片、链接自动识别或代码高亮；后续如需扩展，应继续保持 HTML 转义原则。
 
-消息内容通过 `textContent` 设置，而不是直接作为 HTML 执行。
+## 6. 任务详情与恢复
 
-这样可以避免模型回复中的 HTML 被浏览器当成页面代码执行。
+`renderTaskDetail()` 只用于 Coding Task 区域，展示任务状态、任务消息、最近报告和步骤结果。对可恢复状态显示恢复按钮。
 
-### `addTypingIndicator()`
+`resumeCurrentTask()` 调用任务恢复接口，成功后重新读取统一历史详情，确保界面显示的是后端最新持久化数据。任务报告和步骤不会被追加到普通对话的 `conversation` 容器中。
 
-显示 Agent 正在处理的提示。
+## 7. 输入与模式切换
 
-当 API 返回或报错时，调用方会移除这个提示。
+`handleSubmit()` 是统一表单入口，根据 `mode` 调用 `sendChat()` 或 `createTask()`。
 
-### `sendChat(message)`
+普通对话由 `sendChat()` 发起请求，并在聊天区显示用户本轮输入和 Agent 返回的最终文本。Coding Task 由 `createTask()` 发起请求，结果显示在任务详情面板。
 
-调用：
+Enter 提交，Shift+Enter 换行。请求期间 `setBusy()` 禁用输入和发送按钮，避免同一个 Agent 实例同时处理多次请求。
 
-`POST /api/chat`
+“新建对话”会清除当前 ID，但不会删除任何历史记录。切换到 Coding Task 会进入任务创建模式；点击历史记录则会打开其对应类型的详情。
 
-请求格式：
+## 8. 安全边界与限制
 
-```json
-{
-  "message": "用户输入",
-  "allow_file_writes": false
-}
-```
+前端 Markdown 转义只负责安全显示，不是 Agent 工具权限控制。文件写入权限仍由后端根据 `allow_file_writes` 和工具层安全策略决定。删除历史只删除后端历史 JSON，不会回滚代码修改。
 
-响应格式：
-
-```json
-{
-  "response": "Agent 回复"
-}
-```
-
-这个接口主要用于普通对话。
-
-## 5. Coding Task
-
-### `createTask(message)`
-
-调用：
-
-`POST /api/tasks`
-
-请求格式：
-
-```json
-{
-  "task": "检查项目结构",
-  "allow_file_writes": false,
-  "max_replans": 2
-}
-```
-
-这里的三个字段与后端 `TaskRunRequest` 完全对应。
-
-成功后，前端：
-
-1. 显示任务报告。
-2. 保存 `task_id`。
-3. 重新加载历史任务。
-4. 更新当前任务详情。
-
-### `loadTasks()`
-
-调用：
-
-`GET /api/tasks`
-
-获取后端持久化的任务列表。
-
-它不会自己创建任务，也不会修改任务状态。
-
-### `renderTaskList()`
-
-把任务数组转换成侧边栏中的任务按钮。
-
-用户点击任务后，调用 `openTask()`。
-
-### `openTask(taskId)`
-
-调用：
-
-`GET /api/tasks/{task_id}`
-
-获取任务的完整状态，然后显示任务详情。
-
-## 6. 断点恢复
-
-### `resumeCurrentTask()`
-
-调用：
-
-`POST /api/tasks/{task_id}/resume`
-
-请求体：
-
-```json
-{
-  "allow_file_writes": false,
-  "max_replans": 2
-}
-```
-
-恢复任务时，前端仍然需要重新传递本次写入授权。
-
-前端不会自动沿用之前的写入授权。
-
-后端 Agent 负责真正执行恢复逻辑，包括重新检查项目当前状态、恢复未完成步骤和继续执行。
-
-## 7. 用户输入处理
-
-### `handleSubmit(event)`
-
-这是输入表单的统一入口。
-
-主要步骤：
-
-1. 阻止浏览器默认表单提交。
-2. 读取输入并去除首尾空白。
-3. 清空输入框。
-4. 根据当前模式选择不同 API。
-5. 等待响应。
-6. 恢复按钮和输入框状态。
-
-普通对话调用 `sendChat()`。
-
-Coding Task 调用 `createTask()`。
-
-### Enter 和 Shift + Enter
-
-- Enter：提交消息。
-- Shift + Enter：在输入框中换行。
-
-这是通过 `keydown` 事件实现的。
-
-## 8. 安全相关实现
-
-### `escapeHTML()`
-
-对任务标题等动态 HTML 内容进行转义，避免把外部字符串直接拼接成可执行 HTML。
-
-### `textContent`
-
-聊天消息通过 `textContent` 设置，不执行模型返回的 HTML。
-
-需要注意：前端转义是防御措施，不代表可以取消后端权限检查。
-
-## 9. 当前限制
-
-- 使用同步 fetch 请求。
-- Agent 执行期间不能同时提交第二个请求。
-- 普通聊天记录暂存在浏览器页面中。
-- 历史任务来自后端持久化存储。
-- 没有 Markdown 渲染和代码高亮。
-- 任务执行过程没有实时事件推送。
-
-这些限制是第一版的主动简化，不影响普通聊天、任务执行和任务恢复的基本功能。
+当前使用普通 HTTP 请求，任务执行期间页面等待响应；没有 SSE/WebSocket 实时步骤推送。Markdown 是常用语法子集，删除历史使用浏览器原生确认框。失败的普通对话会由后端保留用户消息，但 API 失败响应不包含新建会话 ID，前端需要通过刷新历史找到该记录。

@@ -148,6 +148,32 @@ button {
     flex-direction: column;
 }
 
+.history-groups {
+    min-height: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow-y: auto;
+}
+
+.history-group {
+    min-height: 0;
+}
+
+.history-group-title {
+    padding: 0 9px 6px;
+    margin: 0;
+    color: #9ca3af;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .4px;
+}
+
+.history-group .task-list {
+    overflow: visible;
+}
+
 .icon-button {
     border: 0;
     color: var(--sidebar-muted);
@@ -697,4 +723,203 @@ button {
         align-items: flex-start;
         flex-direction: column;
     }
+}
+
+/* Unified conversation and task history */
+.history-item {
+    display: flex;
+    align-items: stretch;
+    gap: 3px;
+    margin-bottom: 4px;
+    padding: 2px;
+    border-radius: 8px;
+}
+
+.history-item:hover,
+.history-item.selected {
+    background: #293548;
+}
+
+.history-open {
+    min-width: 0;
+    flex: 1;
+    padding: 8px 7px;
+    border: 0;
+    color: #d1d5db;
+    background: transparent;
+    text-align: left;
+}
+
+.history-item-title {
+    display: block;
+    overflow: hidden;
+    color: #e5e7eb;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.history-item-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 5px;
+    margin-top: 5px;
+    color: var(--sidebar-muted);
+    font-size: 10px;
+}
+
+.history-delete {
+    width: 27px;
+    flex: 0 0 27px;
+    align-self: center;
+    padding: 4px 0;
+    border: 0;
+    border-radius: 5px;
+    color: #9ca3af;
+    background: transparent;
+    font-size: 17px;
+    opacity: .65;
+}
+
+.history-item:hover .history-delete,
+.history-delete:focus-visible {
+    color: #fecaca;
+    background: #7f1d1d;
+    opacity: 1;
+}
+
+.message-body {
+    min-width: 0;
+    max-width: min(86%, 760px);
+}
+
+.message-content,
+.markdown-content {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.message-content p,
+.markdown-content p {
+    margin: 0 0 10px;
+}
+
+.message-content p:last-child,
+.markdown-content p:last-child {
+    margin-bottom: 0;
+}
+
+.message-content h1,
+.message-content h2,
+.message-content h3,
+.markdown-content h1,
+.markdown-content h2,
+.markdown-content h3 {
+    margin: 14px 0 8px;
+    line-height: 1.4;
+}
+
+.message-content h1,
+.markdown-content h1 { font-size: 18px; }
+.message-content h2,
+.markdown-content h2 { font-size: 16px; }
+.message-content h3,
+.markdown-content h3 { font-size: 14px; }
+
+.message-content ul,
+.message-content ol,
+.markdown-content ul,
+.markdown-content ol {
+    margin: 8px 0;
+    padding-left: 22px;
+}
+
+.message-content li,
+.markdown-content li { margin: 4px 0; }
+
+.message-content pre,
+.markdown-content pre {
+    overflow-x: auto;
+    margin: 10px 0;
+    padding: 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    background: #111827;
+    color: #f9fafb;
+    font-family: "Cascadia Code", Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre;
+}
+
+.message-content code,
+.markdown-content code {
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: #eef2f7;
+    color: #9d174d;
+    font-family: "Cascadia Code", Consolas, monospace;
+    font-size: .92em;
+}
+
+.message-content pre code,
+.markdown-content pre code {
+    padding: 0;
+    color: inherit;
+    background: transparent;
+}
+
+.message-time {
+    margin-top: 5px;
+    color: #9ca3af;
+    font-size: 10px;
+}
+
+.task-history-messages {
+    display: grid;
+    gap: 10px;
+    margin: 14px 0 20px;
+}
+
+.task-message {
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #fff;
+}
+
+.task-message.user { background: #eff6ff; }
+.task-message-label {
+    margin-bottom: 7px;
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.step-heading {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.step-result {
+    margin-top: 9px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    color: #4b5563;
+    font-size: 12px;
+}
+
+@media (max-width: 520px) {
+    .task-history-section {
+        display: flex;
+        min-height: 130px;
+        flex: 1;
+        overflow: hidden;
+    }
+
+    .task-list { overflow-y: auto; }
+    .sidebar-footer { display: none; }
+    .history-delete { display: none; }
+    .message-body { max-width: calc(100% - 42px); }
 }

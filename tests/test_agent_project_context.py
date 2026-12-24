@@ -150,6 +150,21 @@ class TestAgentProjectContext(unittest.TestCase):
         instructions = mock_plan.call_args.kwargs["project_instructions"]
         self.assertIn("不要修改公开接口", instructions)
 
+    def test_task_instructions_only_in_system_message(self):
+        marker = "规则仅注入一次"
+        (self.root / "AGENTS.md").write_text(marker, encoding="utf-8")
+        reply = {"message": {"role": "assistant", "content": "完成"},
+                 "finish_reason": "stop"}
+        with (
+            patch.object(self.agent.planner, "create_plan", return_value=PLAN),
+            patch("mini_agent.agent.call_llm", return_value=reply) as model,
+        ):
+            self.agent.plan_and_execute("检查认证模块")
+
+        messages = model.call_args.args[0]
+        self.assertIn(marker, messages[0]["content"])
+        self.assertEqual(sum(m["content"].count(marker) for m in messages), 1)
+
     def test_chat_system_context_contains_project_instructions(self):
 
         (self.root / "AGENTS.md").write_text(

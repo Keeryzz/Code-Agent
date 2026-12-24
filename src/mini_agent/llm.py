@@ -5,6 +5,8 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
+from mini_agent.context_debug import debug_context
+
 
 # 读取项目根目录下的 .env 配置
 load_dotenv()
@@ -62,6 +64,7 @@ def call_llm(
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
 
+    debug_context(messages, tools)
     response = None
 
     for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):

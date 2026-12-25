@@ -188,6 +188,7 @@ class TaskManager:
                 "必须先完成前面的步骤，才能启动当前步骤"
             )
 
+        step.pop("verification", None)
         step["status"] = "running"
 
         step["resume_check_required"] = bool(
@@ -200,6 +201,9 @@ class TaskManager:
         self._save()
 
         return self.get_state()
+
+    def record_verification(self, number, verdict, note):
+        self._get_step(number)["verification"] = {"status": verdict, "note": note}
 
     def complete_step(
         self,

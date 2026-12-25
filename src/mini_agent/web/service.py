@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from threading import RLock
 from typing import Any
 
+from mini_agent.runtime import current
 from mini_agent.config import AppConfig, load_config, require_api_key
 from mini_agent.conversation_storage import ConversationStorage, generate_title
 from mini_agent.task_storage import TaskStorage
@@ -58,6 +59,7 @@ class AgentService:
         message: str,
         conversation_id: str | None = None,
         allow_file_writes: bool = False,
+        *, repair: bool = False,
     ) -> dict[str, Any]:
         """执行一次有持久化、上下文隔离的普通对话。"""
         with self._lock:
@@ -99,7 +101,8 @@ class AgentService:
                 )
 
             try:
-                response = self._agent.chat(
+                handler = self._agent.repair_code if repair else self._agent.chat
+                response = handler(
                     message,
                     allow_file_writes=allow_file_writes,
                 )
@@ -115,6 +118,9 @@ class AgentService:
                     self._agent.messages = [system_message] if system_message else []
 
             saved = conversation_storage.load(conversation_id)
+            if run := current.get():
+                saved["trace_id"] = run.id
+                conversation_storage.save(saved)
             return {
                 "conversation_id": conversation_id,
                 "title": saved.get("title", "未命名对话"),
@@ -157,6 +163,8 @@ class AgentService:
         })
         state["messages"] = messages
         state["report"] = report
+        if run := current.get():
+            state["trace_id"] = run.id
         state["updated_at"] = now
         task_storage.save(state)
         return state

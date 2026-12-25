@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from mini_agent.runtime import read_trace
+from mini_agent.web.jobs import install_jobs
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
@@ -42,6 +44,7 @@ def create_app(service: AgentService | None = None) -> FastAPI:
         version="0.3.0",
     )
     application.state.agent_service = service or AgentService()
+    install_jobs(application)
     application.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @application.get("/", include_in_schema=False)
@@ -86,7 +89,10 @@ def create_app(service: AgentService | None = None) -> FastAPI:
     )
     def get_conversation(conversation_id: str):
         try:
-            return {"conversation": application.state.agent_service.get_conversation(conversation_id)}
+            record = application.state.agent_service.get_conversation(conversation_id)
+            if record.get("trace_id"):
+                record = dict(record, trace=read_trace(record["trace_id"]))
+            return {"conversation": record}
         except Exception as exc:
             _raise_api_error(exc)
 

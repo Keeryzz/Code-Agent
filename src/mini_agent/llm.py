@@ -1,4 +1,5 @@
 import os
+from mini_agent.runtime import timed, checkpoint
 import time
 from typing import Any
 
@@ -24,7 +25,12 @@ MAX_REQUEST_ATTEMPTS = 3
 RETRY_DELAY_SECONDS = 1.0
 
 
-def call_llm(
+def call_llm(messages, tools=None):
+    with timed("llm"):
+        return _call_llm(messages, tools)
+
+
+def _call_llm(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -68,6 +74,7 @@ def call_llm(
     response = None
 
     for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):
+        checkpoint()
         try:
             response = httpx.post(
                 f"{BASE_URL}/chat/completions",

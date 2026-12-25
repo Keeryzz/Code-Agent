@@ -11,11 +11,11 @@
 <body>
     <div class="app-shell">
         <aside class="sidebar">
-            <div class="brand">
-                <div class="brand-icon">C</div>
+            <div class="brand"><button id="close-menu" aria-label="收起侧栏">×</button>
+                <div class="brand-icon">&gt;_</div>
                 <div>
                     <div class="brand-name">Code Agent</div>
-                    <div class="brand-subtitle">Local Coding Assistant</div>
+                    <div class="brand-subtitle">LOCAL WORKSPACE</div>
                 </div>
             </div>
 
@@ -25,12 +25,14 @@
 
             <div class="sidebar-section">
                 <div class="section-heading">工作区</div>
-                <button id="chat-mode-button" class="nav-button active" type="button">
+                <button data-mode="auto" class="nav-button" type="button"><span>◇</span> 自动选择</button>
+                <button data-mode="chat" id="chat-mode-button" class="nav-button active" type="button">
                     <span>◉</span> 普通对话
                 </button>
-                <button id="task-mode-button" class="nav-button" type="button">
+                <button data-mode="task" id="task-mode-button" class="nav-button" type="button">
                     <span>▤</span> Coding Task
                 </button>
+                <button data-mode="repair" class="nav-button" type="button"><span>↻</span> 修复与检查</button>
             </div>
 
             <div class="sidebar-section task-history-section">
@@ -39,6 +41,7 @@
                     <button id="refresh-history-button" class="icon-button" type="button"
                             title="刷新历史记录" aria-label="刷新历史记录">↻</button>
                 </div>
+                <input id="search" type="search" placeholder="搜索历史记录" aria-label="搜索历史记录">
                 <div id="history-list" class="history-groups" aria-label="历史记录列表">
                     <section class="history-group" aria-labelledby="chat-history-heading">
                         <h2 id="chat-history-heading" class="history-group-title">普通对话</h2>
@@ -66,22 +69,27 @@
 
         <main class="main-panel">
             <header class="topbar">
+                <button id="menu" aria-label="切换侧栏">☰</button>
                 <div>
                     <div id="page-title" class="page-title">普通对话</div>
                     <div id="page-subtitle" class="page-subtitle">与 Code Agent 讨论代码和项目问题</div>
                 </div>
-                <div class="topbar-status"><span class="status-dot"></span>本机运行</div>
+                <button id="trace-toggle" aria-expanded="false">≡　执行记录</button>
             </header>
 
+            <section id="activity" class="hidden">
+                <div><b id="progress" role="status"></b><button id="stop">停止</button></div>
+                <ol id="events" class="hidden"></ol>
+            </section>
             <section class="workspace">
                 <div id="welcome-panel" class="welcome-panel">
-                    <div class="welcome-icon">⌘</div>
-                    <h1>让 Code Agent 帮你处理代码</h1>
-                    <p>你可以先通过普通对话分析项目，也可以创建 Coding Task 让 Agent 规划并执行任务。</p>
+                    <div class="welcome-icon">&gt;_</div>
+                    <h1>今天想从哪里开始？</h1>
+                    <p>选择一个示例填入输入框，也可以直接描述你的需求。</p>
                     <div class="welcome-tips">
-                        <div class="tip-card"><div class="tip-icon">⌕</div><strong>分析项目</strong><span>理解目录结构、检查代码问题</span></div>
-                        <div class="tip-card"><div class="tip-icon">▤</div><strong>执行任务</strong><span>拆解步骤并逐步完成编程任务</span></div>
-                        <div class="tip-card"><div class="tip-icon">↻</div><strong>恢复任务</strong><span>查看历史任务并继续未完成的工作</span></div>
+                        <button class="tip-card" data-example="chat" data-prompt="请分析当前项目，说明入口文件和核心模块之间的调用关系。"><i>01 / READ　↗</i><strong>读懂代码</strong><span>梳理入口与调用关系</span></button>
+                        <button class="tip-card" data-example="task" data-prompt="请分步检查当前项目的测试覆盖范围，列出最值得补充的三个测试。"><i>02 / PLAN　↗</i><strong>拆解任务</strong><span>找出测试覆盖缺口</span></button>
+                        <button class="tip-card" data-example="repair" data-prompt="请运行单元测试，定位并修复失败的用例，最后重新验证。"><i>03 / FIX　↗</i><strong>修复错误</strong><span>定位失败并重新验证</span></button>
                     </div>
                 </div>
                 <div id="conversation" class="conversation hidden" aria-live="polite"></div>
@@ -92,7 +100,7 @@
                 <div class="settings-row">
                     <label class="write-setting" for="allow-file-writes">
                         <input type="checkbox" id="allow-file-writes">
-                        <span>允许 Agent 修改项目文件</span>
+                        <span>逐次审批文件修改</span>
                     </label>
                     <label class="replan-setting" for="max-replans">
                         最大重规划次数
@@ -104,17 +112,23 @@
                     </label>
                 </div>
                 <form id="composer-form" class="composer">
-                    <textarea id="message-input" rows="3" maxlength="20000"
+                    <textarea id="message-input" aria-label="消息" rows="2" maxlength="20000"
                               placeholder="输入问题，与 Code Agent 进行对话……" required></textarea>
                     <div class="composer-bottom">
                         <div id="composer-hint" class="composer-hint">Enter 发送，Shift + Enter 换行</div>
                         <button id="send-button" type="submit" class="send-button">发送 <span>↑</span></button>
                     </div>
                 </form>
-                <div class="security-note">文件写入默认关闭。只有主动勾选后，Agent 才会获得本次请求的写入授权。</div>
+                <div class="security-note">默认关闭写入工具。开启后，每次写入或恢复都需确认。</div>
             </section>
         </main>
     </div>
+    <dialog id="approval" aria-labelledby="approval-title">
+        <h2 id="approval-title">确认文件修改</h2>
+        <p id="target"></p><pre id="diff"></pre>
+        <footer><small>仅本次有效 · 等待 5 分钟后停止</small>
+        <button id="stop-review">停止任务</button><button id="reject">拒绝</button><button id="accept">批准本次</button></footer>
+    </dialog>
     <div id="toast" class="toast hidden" role="alert"></div>
 </body>
 </html>

@@ -178,7 +178,9 @@ async function apiRequest(path, options = {}) {
     }
 
     if (!response.ok) {
-        throw new Error(data.detail || `HTTP ${response.status}`);
+        const error = new Error(Array.isArray(data.detail) ? data.detail[0].msg : data.detail || "请求失败");
+        error.status = response.status;
+        throw error;
     }
 
     return data;
@@ -212,6 +214,9 @@ async function checkHealth() {
 
 function setBusy(busy, hint = "") {
     state.busy = busy;
+    document.querySelector(".sidebar").inert = busy;
+    elements.allowWrites.disabled = elements.maxReplans.disabled = busy;
+    document.body.classList.remove("drawer");
     elements.send.disabled = busy;
     elements.input.disabled = busy;
     elements.send.textContent = busy ? "执行中…" : "发送 ↑";
@@ -227,27 +232,6 @@ function showPanel(panel) {
     elements.welcome.classList.toggle("hidden", panel !== "welcome");
     elements.conversation.classList.toggle("hidden", panel !== "conversation");
     elements.taskDetail.classList.toggle("hidden", panel !== "task");
-}
-
-function setMode(mode) {
-    state.mode = mode;
-
-    elements.chatMode.classList.toggle("active", mode === "chat");
-    elements.taskMode.classList.toggle("active", mode === "task");
-
-    if (mode === "chat") {
-        elements.pageTitle.textContent = "普通对话";
-        elements.pageSubtitle.textContent = "与 Code Agent 讨论代码和项目问题";
-        elements.input.placeholder = "输入问题，与 Agent 进行对话……";
-    } else {
-        elements.pageTitle.textContent = "Coding Task";
-        elements.pageSubtitle.textContent = "让 Agent 规划任务并逐步执行";
-        elements.input.placeholder = "描述一个需要 Agent 规划和执行的编程任务……";
-    }
-
-    if (!state.currentConversationId) showPanel("welcome");
-
-    if (!state.busy) setBusy(false);
 }
 
 function addMessage(role, content, timestamp = null) {
@@ -268,6 +252,12 @@ function addMessage(role, content, timestamp = null) {
 
     wrapper.querySelector(".message-content").innerHTML = renderMarkdown(content);
 
+    if (role === "assistant") {
+        const copy = document.createElement("button");
+        copy.className = "copy";
+        copy.textContent = "复制";
+        wrapper.querySelector(".message-label").append(copy);
+    }
     elements.conversation.appendChild(wrapper);
     elements.conversation.scrollTop = elements.conversation.scrollHeight;
 
@@ -365,6 +355,7 @@ async function loadHistory({ restoreLast = false } = {}) {
             : [];
 
         renderHistoryList();
+        el("search").oninput();
 
         if (restoreLast && !state.currentConversationId) {
             const savedId = window.localStorage.getItem(LAST_OPENED_KEY);
@@ -374,7 +365,7 @@ async function loadHistory({ restoreLast = false } = {}) {
             }
         }
     } catch (error) {
-        elements.historyList.innerHTML = `
+        elements.chatHistoryList.innerHTML = `
             <div class="empty-hint">
                 历史记录加载失败：${escapeHTML(error.message)}
             </div>`;
@@ -430,6 +421,8 @@ function renderTaskDetail(task) {
                             <strong>${index + 1}. ${escapeHTML(description)}</strong>
                             <span>${escapeHTML(stepStatus)}</span>
                         </div>
+                        ${step.verification ? `<p class="verdict">验证 · ${escapeHTML(step.verification.note)}</p>` : ""}
+                        ${step.error ? `<p class="error">${escapeHTML(step.error)}</p>` : ""}
                         ${result ? `
                             <div class="step-result markdown-content">
                                 ${renderMarkdown(result)}
@@ -500,6 +493,11 @@ async function openConversation(conversationId, { updateStorage = true } = {}) {
         );
 
         const record = data.conversation;
+        const trace = record.trace;
+        if (trace?.length && Object.hasOwn(modes, trace[0]?.mode)) {
+            displayJob({id: record.trace_id, events: trace, mode: trace[0].mode,
+                status: trace.at(-1).status === "error" ? "error" : "done"});
+        } else if (!jobId) clearActivity();
 
         state.currentConversationId = conversationId;
 
@@ -522,6 +520,7 @@ async function openConversation(conversationId, { updateStorage = true } = {}) {
         }
 
         renderHistoryList();
+        el("search").oninput();
     } catch (error) {
         showToast(`无法读取历史记录：${error.message}`);
     }
@@ -555,6 +554,7 @@ async function deleteConversation(conversationId) {
             elements.conversation.innerHTML = "";
             elements.taskDetail.innerHTML = "";
 
+            clearActivity();
             showPanel("welcome");
         }
 
@@ -566,169 +566,236 @@ async function deleteConversation(conversationId) {
     }
 }
 
-async function sendChat(message) {
-    const typing = addTypingIndicator();
+const modes = {
+    auto: ["自动选择", "根据描述选择对话、任务或修复，权限由你控制"],
+    chat: ["普通对话", "讨论代码、查找文件，或继续上一轮对话"],
+    task: ["Coding Task", "拆解目标、执行步骤并记录验证结果"],
+    repair: ["修复与检查", "开启逐次审批后，可修改代码并运行编译与单元测试"],
+    resume: ["恢复任务", "继续上次未完成的步骤"]
+};
+const el = id => document.getElementById(id);
+const runKey = "code-agent-active-job";
+let jobId = null;
+let traceOpen = false;
+let ticket = "";
 
-    try {
-        const data = await apiRequest("/chat", {
-            method: "POST",
-            body: JSON.stringify({
-                message,
-                conversation_id: state.currentConversationId,
-                allow_file_writes: elements.allowWrites.checked,
-            }),
-        });
-
-        typing.remove();
-
-        state.currentConversationId = data.conversation_id;
-        state.currentConversationType = "chat";
-
-        if (data.conversation_id) {
-            window.localStorage.setItem(
-                LAST_OPENED_KEY,
-                data.conversation_id
-            );
-        }
-
-        addMessage("user", message);
-        addMessage("assistant", data.response || "Agent 没有返回内容。");
-
-        if (data.title) {
-            elements.pageTitle.textContent = data.title;
-        }
-
-        await loadHistory();
-    } catch (error) {
-        typing.remove();
-
-        addMessage("user", message);
-        addMessage("assistant", `请求失败：${error.message}`);
-
-        await loadHistory();
-
-        setConnection(false);
-    }
+// 模式 chat 对应旧版 "/chat" 的会话语义，执行统一走异步接口。
+function setMode(mode) {
+    state.mode = mode;
+    if (!state.busy) setBusy(false);
+    document.querySelectorAll("[data-mode]").forEach(button => {
+        button.classList.toggle("active", button.dataset.mode === mode);
+    });
+    [elements.pageTitle.textContent, elements.pageSubtitle.textContent] = modes[mode];
+    elements.input.placeholder = modes[mode][1] + "…";
+    document.querySelector(".replan-setting").hidden = !["task","auto"].includes(mode);
 }
 
-async function createTask(message) {
-    const typing = addTypingIndicator();
-
-    try {
-        const data = await apiRequest("/tasks", {
-            method: "POST",
-            body: JSON.stringify({
-                task: message,
-                ...getRequestSettings()
-            }),
-        });
-
-        typing.remove();
-
-        state.currentConversationId = data.task_id;
-        state.currentConversationType = "task";
-
-        window.localStorage.setItem(
-            LAST_OPENED_KEY,
-            data.task_id
-        );
-
-        await loadHistory();
-
-        if (data.task) {
-            renderTaskDetail({
-                ...data.task,
-                task_id: data.task_id,
-                status: data.status,
-                report: data.report
-            });
-        }
-
-        showPanel("task");
-    } catch (error) {
-        typing.remove();
-
-        addMessage("user", message);
-        addMessage("assistant", `任务执行失败：${error.message}`);
-
-        showPanel("conversation");
-        setConnection(false);
-    }
-}
-
-async function resumeCurrentTask() {
-    if (!state.currentConversationId || state.busy) return;
-
-    if (!window.confirm(
-        "确定恢复这个任务吗？恢复时会重新检查项目当前状态。"
-    )) {
-        return;
-    }
-
-    setBusy(true, "正在恢复任务，请稍候……");
-
-    try {
-        const data = await apiRequest(
-            `/tasks/${encodeURIComponent(state.currentConversationId)}/resume`,
-            {
-                method: "POST",
-                body: JSON.stringify(getRequestSettings()),
-            }
-        );
-
-        await loadHistory();
-
-        const detail = await apiRequest(
-            `/conversations/${encodeURIComponent(data.task_id)}`
-        );
-
-        state.currentConversationId = data.task_id;
-        state.currentConversationType = "task";
-
-        window.localStorage.setItem(
-            LAST_OPENED_KEY,
-            data.task_id
-        );
-
-        renderTaskDetail(detail.conversation);
-        showPanel("task");
-        renderHistoryList();
-
-        showToast(`任务已返回：${statusLabel(data.status)}`);
-    } catch (error) {
-        showToast(`恢复任务失败：${error.message}`);
-    } finally {
-        setBusy(false);
-    }
-}
-
-async function handleSubmit(event) {
-    event.preventDefault();
-
+function selectMode(mode) {
     if (state.busy) return;
+    document.body.classList.remove("drawer");
+    if (state.currentConversationType === "task" || mode === "task") {
+        state.currentConversationId = null;
+        state.currentConversationType = null;
+        localStorage.removeItem(LAST_OPENED_KEY);
+        elements.conversation.replaceChildren();
+        clearActivity();
+        showPanel("welcome");
+        renderHistoryList();
+    }
+    setMode(mode);
+    elements.input.focus();
+}
 
-    const message = elements.input.value.trim();
+function clearActivity() {
+    el("activity").classList.add("hidden");
+    el("events").replaceChildren();
+    el("events").classList.add("hidden");
+    el("events").dataset.version = "";
+    traceOpen = false;
+    el("trace-toggle").setAttribute("aria-expanded", "false");
+}
 
-    if (!message) return;
+function displayJob(job) {
+    const label = {start:"开始", end:"结束", ok:"成功", error:"失败", warning:"重复调用",
+        passed:"检查通过", failed:"检查失败", unverified:"待人工确认", waiting:"等待审批",
+        approved:"已批准", denied:"已拒绝", stopped:"已停止"};
+    const names = {run:"运行", llm:"模型调用", step:"步骤", verify:"验证",
+        approval:"文件审批", loop:"循环检测", replan:"重新规划"};
+    const events = job.events;
+    const last = events.at(-1);
+    const activity = row => (names[row.event] || row.event) +
+        (row.step ? " " + row.step : "") + " · " + (label[row.status] || row.status);
+    el("activity").classList.remove("hidden");
+    el("stop").hidden = job.status !== "running";
+    const status = {done:"执行结束", stopped:"已停止", error:"执行失败"};
+    el("progress").textContent = modes[job.mode][0] + "　" +
+        (status[job.status] || (last ? activity(last) : "连接中")) +
+        "　·　" + (Number(last?.elapsed_ms || 0)/1000).toFixed(1) + " s";
+    if (el("events").dataset.version !== job.id + events.length) {
+        el("events").dataset.version = job.id + events.length;
+        el("events").replaceChildren(...events.map(row => {
+            const li = document.createElement("li");
+            li.textContent = (row.elapsed_ms/1000).toFixed(2) + "s　" + activity(row)
+                + (row.duration_ms ? "　" + row.duration_ms + " ms" : "");
+            return li;
+        }));
+        el("events").scrollTop = el("events").scrollHeight;
+    }
+    const change = job.approval;
+    if (!change) {
+        el("approval").close();
+        ticket = "";
+    } else if (ticket !== change.ticket) {
+        ticket = change.ticket;
+        el("target").textContent = change.tool + " · " + change.action + " " + change.path;
+        el("diff").textContent = change.diff || "无文本差异";
+        el("approval").showModal();
+    }
+}
 
-    elements.input.value = "";
-
-    showPanel("conversation");
-
-    setBusy(true, "Agent 正在处理请求，请稍候……");
-
+async function decide(allow) {
     try {
-        if (state.mode === "chat") {
-            await sendChat(message);
-        } else {
-            await createTask(message);
+        await apiRequest("/jobs/" + jobId + "/decision", {
+            method:"POST", body:JSON.stringify({ticket, allow})
+        });
+        el("approval").close();
+    } catch (error) {
+        showToast("提交失败，请重试 · " + error.message);
+    }
+}
+
+async function execute(message, mode, existing=null) {
+    setBusy(true, "执行中，可查看执行记录或停止");
+    let finished = false;
+    let job;
+    clearActivity();
+    const indicator = addTypingIndicator();
+    try {
+        if (existing) jobId = existing;
+        else {
+            const started = await apiRequest("/jobs", {method:"POST",
+                body:JSON.stringify({message, mode, conversation_id: state.currentConversationId,
+                    ...getRequestSettings()})});
+            jobId = started.id;
+            sessionStorage.setItem(runKey, jobId);
         }
+        let errors = 0;
+        while (true) {
+            try {
+                job = await apiRequest("/jobs/" + jobId);
+                errors = 0;
+            } catch (error) {
+                if (error.status === 404) finished = true;
+                if (finished || ++errors >= 4) throw error;
+                await new Promise(resolve => setTimeout(resolve, 1200));
+                continue;
+            }
+            displayJob(job);
+            if (job.status !== "running") break;
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
+        finished = true;
+        if (job.error) throw new Error(job.error);
+    } catch (error) {
+        if (!existing && mode !== "resume") elements.input.value = message;
+        const hint = jobId && !finished ? "连接中断，刷新可重新连接。 " : "";
+        showToast(hint + error.message);
     } finally {
+        indicator.remove();
+        el("approval").close();
+        el("diff").textContent = "";
+        el("target").textContent = "";
+        elements.allowWrites.checked = false;
         setBusy(false);
+        if (finished) {
+            sessionStorage.removeItem(runKey);
+            jobId = null;
+            await loadHistory();
+            const id = job?.result?.task_id || job?.result?.conversation_id;
+            if (id) {
+                await openConversation(id);
+                if (["repair","auto"].includes(mode) && !job.result.task_id) setMode(mode);
+                const ws = document.querySelector(".workspace");
+                ws.scrollTop = job.result.task_id ? 0 : ws.scrollHeight;
+            }
+        }
         elements.input.focus();
     }
 }
 
+async function resumeCurrentTask() {
+    if (!state.busy && state.currentConversationId && window.confirm("继续这个任务？")) {
+        await execute("继续任务", "resume");
+    }
+}
+
+function handleSubmit(event) {
+    event.preventDefault();
+    const message = elements.input.value.trim();
+    if (!message || state.busy) return;
+    if (state.mode === "repair" && !elements.allowWrites.checked) {
+        showToast("修复模式请先开启逐次审批文件修改");
+        return;
+    }
+    elements.input.value = "";
+    if (state.mode === "task") elements.conversation.replaceChildren();
+    showPanel("conversation");
+    addMessage("user", message);
+    document.querySelector(".workspace").scrollTop = document.querySelector(".workspace").scrollHeight;
+    execute(message, state.mode);
+}
+
+el("accept").onclick = () => decide(true);
+el("reject").onclick = () => decide(false);
+el("approval").oncancel = event => {event.preventDefault(); decide(false);};
+el("stop").onclick = async () => {
+    if (!jobId) return;
+    try {
+        await apiRequest("/jobs/" + jobId + "/stop", {method:"POST"});
+        showToast("已请求停止，等待当前调用返回");
+    } catch (error) { showToast(error.message); }
+};
+el("trace-toggle").onclick = () => {
+    traceOpen = !traceOpen;
+    el("events").classList.toggle("hidden", !traceOpen);
+    el("trace-toggle").setAttribute("aria-expanded", String(traceOpen));
+    if (!el("events").children.length) {
+        el("activity").classList.toggle("hidden", !traceOpen);
+        el("progress").textContent = "发送请求后，这里会显示本次执行记录";
+        el("stop").hidden = true;
+    }
+    el("events").scrollTop = el("events").scrollHeight;
+};
+el("search").oninput = () => {
+    const term = el("search").value.trim().toLowerCase();
+    elements.historyList.querySelectorAll(".history-item").forEach(row => {
+        row.hidden = !row.textContent.toLowerCase().includes(term);
+    });
+};
+el("menu").onclick = () => document.body.classList.toggle("drawer");
+el("close-menu").onclick = () => document.body.classList.remove("drawer");
+document.addEventListener("keydown", event => {
+    if (event.key === "Escape") document.body.classList.remove("drawer");
+});
+el("stop-review").onclick = () => el("stop").click();
+document.querySelectorAll("[data-mode]").forEach(btn => {
+    btn.onclick = () => selectMode(btn.dataset.mode);
+});
+document.querySelectorAll("[data-example]").forEach(btn => {
+    btn.onclick = () => {
+        selectMode(btn.dataset.example);
+        elements.input.value = btn.dataset.prompt;
+    };
+});
+document.querySelector(".workspace").addEventListener("click", async event => {
+    const button = event.target.closest(".copy");
+    if (!button) return;
+    try {
+        await navigator.clipboard.writeText(button.parentElement.nextElementSibling.innerText);
+        showToast("已复制回答");
+    } catch { showToast("无法访问剪贴板，请手动复制"); }
+});
 function startNewConversation() {
     if (state.busy) {
         showToast("当前请求尚未完成，请稍候。");
@@ -743,7 +810,9 @@ function startNewConversation() {
     elements.conversation.innerHTML = "";
     elements.taskDetail.innerHTML = "";
     elements.input.value = "";
-
+    elements.allowWrites.checked = false;
+    document.body.classList.remove("drawer");
+    clearActivity();
     setMode("chat");
     showPanel("welcome");
 
@@ -755,28 +824,10 @@ function startNewConversation() {
 elements.form.addEventListener("submit", handleSubmit);
 
 elements.input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (!event.isComposing && event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
         elements.form.requestSubmit();
     }
-});
-
-elements.chatMode.addEventListener("click", () => {
-    if (state.currentConversationType === "task") {
-        startNewConversation();
-    } else {
-        setMode("chat");
-    }
-});
-
-elements.taskMode.addEventListener("click", () => {
-    state.currentConversationId = null;
-    state.currentConversationType = null;
-
-    setMode("task");
-    showPanel("welcome");
-
-    renderHistoryList();
 });
 
 elements.newChat.addEventListener("click", startNewConversation);
@@ -792,6 +843,7 @@ elements.historyList.addEventListener("click", (event) => {
         return;
     }
 
+    document.body.classList.remove("drawer");
     const openButton = event.target.closest("[data-open-id]");
 
     if (openButton) {
@@ -804,7 +856,9 @@ async function initialize() {
 
     await checkHealth();
 
-    await loadHistory({ restoreLast: true });
+    const active = sessionStorage.getItem(runKey);
+    if (active) await execute("", "chat", active);
+    else await loadHistory({ restoreLast: true });
 }
 
 initialize();

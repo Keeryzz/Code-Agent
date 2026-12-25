@@ -1,5 +1,6 @@
 
 import os
+from mini_agent.tool_result import ToolResult
 import json
 import uuid
 import time
@@ -571,7 +572,7 @@ def restore_file(path: str) -> str:
     return f"文件已恢复到创建前的状态：{path}"
 
 
-def run_command(command: str) -> str:
+def run_command(command: str) -> ToolResult:
     """
     执行白名单中的开发检查命令。
     """
@@ -626,13 +627,13 @@ def run_command(command: str) -> str:
         )
 
     except subprocess.TimeoutExpired:
-        return (
+        return ToolResult.failure(
             f"命令执行超时：{command}\n"
             f"最大执行时间：{COMMAND_TIMEOUT} 秒"
         )
 
     except FileNotFoundError as exc:
-        return f"命令执行失败：{exc}"
+        return ToolResult.failure(f"命令执行失败：{exc}")
 
     stdout = result.stdout or ""
     stderr = result.stderr or ""
@@ -649,15 +650,10 @@ def run_command(command: str) -> str:
             + "\n[错误输出过长，已截断]"
         )
 
-    status = (
-        "成功" if result.returncode == 0
-        else "失败"
-    )
-
-    return (
-        f"命令：{command}\n"
-        f"执行状态：{status}\n"
-        f"退出码：{result.returncode}\n\n"
-        f"标准输出：\n{stdout or '（无输出）'}\n\n"
-        f"错误输出：\n{stderr or '（无输出）'}"
+    output = f"标准输出：\n{stdout}\n错误输出：\n{stderr}"
+    return ToolResult(
+        success=result.returncode == 0,
+        content=output,
+        error=None if result.returncode == 0 else "命令执行失败",
+        exit_code=result.returncode,
     )

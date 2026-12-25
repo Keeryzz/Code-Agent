@@ -38,3 +38,6 @@ Thumbs.db
 # Code Agent local backups and runtime task data
 .code_agent_backups/
 data/tasks/
+
+# Local execution metadata
+data/traces/

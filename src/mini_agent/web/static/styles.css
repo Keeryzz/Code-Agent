@@ -5,10 +5,10 @@
     background: #f7f8fa;
     font-synthesis: none;
     text-rendering: optimizeLegibility;
-    --sidebar: #111827;
-    --sidebar-muted: #9ca3af;
-    --primary: #2563eb;
-    --primary-hover: #1d4ed8;
+    --sidebar: #132822;
+    --sidebar-muted: #99afa9;
+    --primary: #08785e;
+    --primary-hover: #06553f;
     --border: #e5e7eb;
     --muted: #6b7280;
     --surface: #ffffff;
@@ -62,7 +62,7 @@ button {
     display: grid;
     place-items: center;
     border-radius: 11px;
-    background: #2563eb;
+    background: #08785e;
     color: white;
     font-size: 22px;
     font-weight: 800;
@@ -133,7 +133,7 @@ button {
 .nav-button:hover,
 .nav-button.active {
     color: white;
-    background: #293548;
+    background: #26463d;
 }
 
 .nav-button span {
@@ -164,7 +164,7 @@ button {
 .history-group-title {
     padding: 0 9px 6px;
     margin: 0;
-    color: #9ca3af;
+    color: #99afa9;
     font-size: 10px;
     font-weight: 700;
     letter-spacing: .4px;
@@ -206,7 +206,7 @@ button {
 }
 
 .task-item.selected {
-    background: #293548;
+    background: #26463d;
 }
 
 .task-item-title {
@@ -235,7 +235,7 @@ button {
 
 .sidebar-footer {
     padding: 15px 8px 0;
-    border-top: 1px solid #293548;
+    border-top: 1px solid #26463d;
 }
 
 .connection-indicator {
@@ -251,7 +251,7 @@ button {
     height: 7px;
     display: inline-block;
     border-radius: 50%;
-    background: #9ca3af;
+    background: #99afa9;
 }
 
 .status-dot.online {
@@ -273,7 +273,7 @@ button {
     flex: 1;
     display: flex;
     flex-direction: column;
-    background: #f8fafc;
+    background: #f6f8f6;
 }
 
 .topbar {
@@ -326,7 +326,7 @@ button {
     margin: 0 auto 22px;
     border-radius: 19px;
     color: white;
-    background: #2563eb;
+    background: #08785e;
     font-size: 29px;
 }
 
@@ -408,7 +408,7 @@ button {
 }
 
 .message.user .message-avatar {
-    background: #2563eb;
+    background: #08785e;
 }
 
 .message-content {
@@ -472,7 +472,7 @@ button {
 .task-report {
     padding: 15px;
     border-radius: 8px;
-    background: #f8fafc;
+    background: #f6f8f6;
     font-size: 13px;
     line-height: 1.8;
     white-space: pre-wrap;
@@ -576,7 +576,7 @@ button {
 }
 
 .composer textarea::placeholder {
-    color: #9ca3af;
+    color: #99afa9;
 }
 
 .composer-bottom {
@@ -586,7 +586,7 @@ button {
 }
 
 .composer-hint {
-    color: #9ca3af;
+    color: #99afa9;
     font-size: 10px;
 }
 
@@ -614,7 +614,7 @@ button {
 
 .security-note {
     margin-top: 9px;
-    color: #9ca3af;
+    color: #99afa9;
     text-align: center;
     font-size: 10px;
 }
@@ -669,61 +669,7 @@ button {
     }
 }
 
-@media (max-width: 520px) {
-    body {
-        overflow: auto;
-    }
 
-    .app-shell {
-        min-height: 100vh;
-        height: auto;
-    }
-
-    .sidebar {
-        width: 66px;
-        padding: 15px 7px;
-    }
-
-    .brand {
-        justify-content: center;
-        padding: 0 0 20px;
-    }
-
-    .brand > div:last-child,
-    .new-task-button,
-    .sidebar-section .section-heading,
-    .nav-button:not(.active),
-    .nav-button {
-        font-size: 0;
-    }
-
-    .nav-button {
-        justify-content: center;
-        padding: 12px 0;
-    }
-
-    .nav-button span {
-        font-size: 17px;
-    }
-
-    .task-history-section,
-    .sidebar-footer {
-        display: none;
-    }
-
-    .main-panel {
-        min-height: 100vh;
-    }
-
-    .topbar-status {
-        display: none;
-    }
-
-    .settings-row {
-        align-items: flex-start;
-        flex-direction: column;
-    }
-}
 
 /* Unified conversation and task history */
 .history-item {
@@ -737,7 +683,7 @@ button {
 
 .history-item:hover,
 .history-item.selected {
-    background: #293548;
+    background: #26463d;
 }
 
 .history-open {
@@ -775,7 +721,7 @@ button {
     padding: 4px 0;
     border: 0;
     border-radius: 5px;
-    color: #9ca3af;
+    color: #99afa9;
     background: transparent;
     font-size: 17px;
     opacity: .65;
@@ -844,7 +790,7 @@ button {
     padding: 12px;
     border: 1px solid #e5e7eb;
     border-radius: 8px;
-    background: #111827;
+    background: #132822;
     color: #f9fafb;
     font-family: "Cascadia Code", Consolas, monospace;
     font-size: 12px;
@@ -871,7 +817,7 @@ button {
 
 .message-time {
     margin-top: 5px;
-    color: #9ca3af;
+    color: #99afa9;
     font-size: 10px;
 }
 
@@ -922,4 +868,75 @@ button {
     .sidebar-footer { display: none; }
     .history-delete { display: none; }
     .message-body { max-width: calc(100% - 42px); }
+}
+
+/* Local workbench */
+[hidden] { display:none!important }
+button:focus-visible, input:focus-visible, select:focus-visible {outline:3px solid #4ebc97; outline-offset:2px}
+.app-shell {height:100dvh}
+.sidebar {width:248px; padding:20px 14px; overflow:auto}
+.brand-icon,.welcome-icon {font: bold 18px ui-monospace, monospace; color:#103e32; background:#9de7c4; border-radius:13px}
+.brand-subtitle {font:10px monospace;letter-spacing:1.4px}
+.new-task-button {background:#dbf5e8;color:#094832;border:0;font-weight:600}
+.new-task-button:hover {background:#b1e6cc}
+.nav-button {padding:9px 12px;justify-content:flex-start; font-size:13px}
+.nav-button span {display:inline-block; width:20px; color:#a5dfc7}
+.nav-button.active,.history-item.selected {background:#295044}
+.task-history-section {min-height:138px}
+#search {width:100%;border:1px solid #3c574e;border-radius:8px;background:#19342b;padding:9px;color:white;margin:0 0 10px;font-size:12px}
+#search::placeholder {color:#afc5bd}
+.topbar {gap:10px;min-height:72px;padding-inline:28px}
+.topbar>div {min-width:0}
+.page-title,.page-subtitle {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#trace-toggle,#menu,#stop,.copy,dialog button {border:1px solid #d8e2de;background:white;color:#245548;border-radius:8px;padding:8px 12px;font-size:12px;white-space:nowrap}
+#trace-toggle[aria-expanded=true],#trace-toggle:hover,.copy:hover {background:#e1f5ed}
+#menu {display:none}
+#activity {font-size:12px;background:#ecf6f1;border-bottom:1px solid #cfdfd8;color:#245548;padding:10px 5%}
+#activity>div,dialog footer {display:flex;align-items:center;justify-content:space-between;gap:8px}
+#events {overflow:auto;max-height:17vh;padding:0;list-style:none;font:12px/1.9 ui-monospace,monospace}
+#stop,.error {color:#a33730}
+#stop {padding:4px 10px}
+.welcome-panel {margin:clamp(12px,6vh,84px) auto 0;max-width:740px}
+.welcome-icon {font-size:26px;box-shadow:0 0 0 7px #e5f4ec;margin-bottom:26px}
+.welcome-panel h1 {font-size:clamp(22px,2.2vw,31px);color:#142f26;letter-spacing:.2px}
+.tip-card {text-align:left;cursor:pointer;color:#173b31;gap:6px;padding:20px;border-radius:15px;box-shadow:0 3px 8px #103e3205}
+.tip-card i {font:11px monospace;letter-spacing:1px;color:var(--primary);margin-bottom:12px}
+.tip-card strong {font-size:15px}
+.tip-card span {font-size:12px}
+.tip-card:hover {background:#f2fcf6;border-color:#66b998;transform:translateY(-2px)}
+.copy {margin-left:10px;font-weight:400;padding:3px 7px}
+.composer {border-radius:17px;box-shadow:0 5px 22px #1530250a}
+.composer:focus-within {border-color:var(--primary);box-shadow:0 0 0 3px #dcefe7}
+.security-note {color:#597167}
+.verdict {color:#147459;font-size:13px}
+dialog {width:min(760px,94vw);border:1px solid #d8e2de;border-radius:16px;padding:22px;color:#162f28;overflow-wrap:anywhere}
+dialog::backdrop {background:#0d211bb5}
+dialog h2 {font-size:18px;margin-top:0}
+dialog pre {background:#142a22;color:#d6ffe9;white-space:pre-wrap;overflow:auto;padding:16px;max-height:52vh;border-radius:10px}
+dialog small {margin-right:auto}
+#accept {background:#08785e;color:white}
+@media(max-width:760px){
+    .sidebar {display:none;position:fixed;inset:0 auto 0 0;z-index:5;max-width:78vw;box-shadow:5px 0 40px #0a1b1540}
+    .drawer .sidebar {display:flex}
+    #menu {display:block}
+    .topbar {padding:0 12px;min-height:58px}
+    .topbar>div {flex:1}
+    .page-subtitle,.tip-card span {display:none}
+    .welcome-panel {margin-top:12px}
+    .welcome-panel>p {margin-bottom:15px}
+    .tip-card {flex-direction:row;align-items:center;justify-content:space-between;padding:14px}
+    .tip-card i {margin:0}
+    .settings-row {flex-wrap:wrap;gap:6px}
+    .composer-section {padding-bottom:10px}
+    .workspace {padding:16px 12px}
+    .task-detail-header {flex-wrap:wrap}
+    .task-detail-panel,.task-detail-meta {overflow-wrap:anywhere}
+}
+
+#close-menu {display:none}
+dialog footer {flex-wrap:wrap}
+@media(max-width:760px) {
+    #close-menu {display:block;order:1;background:none;border:none;color:white;font-size:24px;margin-left:auto}
+    .history-delete {display:block}
+    dialog small {width:100%}
 }

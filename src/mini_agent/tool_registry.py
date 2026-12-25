@@ -1,3 +1,7 @@
+from time import monotonic
+from mini_agent.approval import confirm
+from mini_agent.runtime import current, checkpoint, emit, Stopped
+from mini_agent.tool_result import ToolResult
 
 import json
 
@@ -165,81 +169,47 @@ class ToolRegistry:
             },
         ]
 
-    def get_definitions(self) -> list[dict]:
-        """
-        返回所有工具定义，供 LLM 使用。
-        """
+    def get_definitions(self, allow_file_writes=False):
+        run = current.get()
+        hidden = set()
+        if not allow_file_writes:
+            hidden.update(("write_file", "restore_file"))
+        if not run or not run.approve:
+            hidden.add("restore_file")
+        return [d for d in self._definitions if d["function"]["name"] not in hidden]
 
-        return self._definitions
+    def execute(self, tool_call, allow_file_writes=False):
+        """兼容旧的文本调用方。"""
+        result = self.execute_result(tool_call, allow_file_writes)
+        return result.content or result.error or ""
 
-    def execute(
-        self,
-        tool_call: dict,
-        allow_file_writes: bool = False,
-    ) -> str:
-        """
-        根据模型请求执行工具。
-
-        文件写入和恢复操作需要用户授权。
-        """
-
-        if not isinstance(tool_call, dict):
-            return "工具调用格式错误"
-
-        function_info = tool_call.get("function", {})
-
-        if not isinstance(function_info, dict):
-            return "工具函数信息格式错误"
-
-        tool_name = function_info.get("name")
-        arguments_text = function_info.get("arguments", "{}")
-
-        if not isinstance(tool_name, str):
-            return "工具名称无效"
-
-        # 1. 查找工具函数
-        tool_function = self._tools.get(tool_name)
-
-        if tool_function is None:
-            return f"工具不存在：{tool_name}"
-
-        # 2. 对会修改文件的操作进行权限检查
-        if tool_name in {"write_file", "restore_file"}:
-
-            if not allow_file_writes:
-                return (
-                    f"{tool_name} 操作未获得用户授权，"
-                    "没有执行任何文件修改。"
-                )
-
-        # 3. 解析模型传来的 JSON 参数
+    def execute_result(self, tool_call, allow_file_writes=False):
+        checkpoint()
+        fn = tool_call.get("function") if isinstance(tool_call, dict) else None
+        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str):
+            return ToolResult.failure("工具调用格式错误")
+        name = fn["name"]
+        if name not in self._tools:
+            emit("unknown_tool", "error")
+            return ToolResult.failure(f"工具不存在：{name}")
+        start = monotonic()
+        emit(name, "start")
         try:
-
-            if isinstance(arguments_text, str):
-                arguments = json.loads(arguments_text)
-
-            elif isinstance(arguments_text, dict):
-                arguments = arguments_text
-
-            else:
-                return "工具参数格式错误"
-
-        except json.JSONDecodeError as exc:
-            return f"工具参数 JSON 解析失败：{exc}"
-
-        if not isinstance(arguments, dict):
-            return "工具参数必须是 JSON 对象"
-
-        # 4. 执行对应的 Python 函数
-        try:
-
-            result = tool_function(**arguments)
-
-            return str(result)
-
+            args = fn.get("arguments", {})
+            if isinstance(args, str):
+                args = json.loads(args)
+            if not isinstance(args, dict):
+                raise ValueError("工具参数必须是 JSON 对象")
+            if name in ("write_file", "restore_file"):
+                if not allow_file_writes:
+                    raise PermissionError(f"{name} 操作未获得用户授权")
+                confirm(name, args)
+            checkpoint()
+            value = self._tools[name](**args)
+            result = value if isinstance(value, ToolResult) else ToolResult(True, str(value))
+        except Stopped:
+            raise
         except Exception as exc:
-
-            return (
-                f"工具执行失败："
-                f"{type(exc).__name__}: {exc}"
-            )
+            result = ToolResult.failure(f"工具执行失败：{type(exc).__name__}: {exc}")
+        emit(name, "ok" if result.success else "error", duration=monotonic()-start)
+        return result

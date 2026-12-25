@@ -1,5 +1,6 @@
 """Command-line interface for the Code Agent."""
 
+from mini_agent.runtime import Run, running, route
 import argparse
 import json
 import sys
@@ -74,6 +75,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="自动修复轮数（默认 3）",
     )
 
+    auto = subparsers.add_parser("auto", help="自动选择对话、规划或修复")
+    auto.add_argument("task")
+    auto.add_argument("--allow-file-writes", action="store_true")
     return parser
 
 
@@ -105,11 +109,29 @@ def _print_tasks(tasks: list[dict], as_json: bool = False) -> None:
         )
 
 
-def _run_command(args: argparse.Namespace) -> int:
+def approve(change):
+    print(f"{change['action']} {change['path']!r} ({change['tool']})")
+    print(change["diff"].replace(chr(27), "␛"))
+    try:
+        return input("仅批准本次操作？[y/N] ").strip().lower() == "y"
+    except EOFError:
+        return False
+
+
+def _run_command(args):
+    if args.command in {"tasks", "analyze"}:
+        return _dispatch(args)
+    mode = route(args.task, args.allow_file_writes) if args.command == "auto" else args.command
+    with running(Run(mode, approve=approve)) as run:
+        print(f"[{mode}] 轨迹 {run.id}", file=sys.stderr)
+        return _dispatch(args, mode)
+
+
+def _dispatch(args, mode=None):
     # 加载配置必须发生在 Agent/LLM 模块导入之前。
     config = load_config()
 
-    if args.command in {"chat", "run", "resume", "repair"}:
+    if args.command in {"chat", "run", "resume", "repair", "auto"}:
         require_api_key()
         agent = _create_agent(config)
 
@@ -126,6 +148,11 @@ def _run_command(args: argparse.Namespace) -> int:
     if args.command == "tasks":
         agent = _create_agent(config)
         _print_tasks(agent.list_tasks(), args.json)
+        return 0
+
+    if args.command == "auto":
+        handler = {"chat": agent.chat, "task": agent.plan_and_execute, "repair": agent.repair_code}[mode]
+        print(handler(args.task, allow_file_writes=args.allow_file_writes))
         return 0
 
     if args.command == "chat":

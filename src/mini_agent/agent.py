@@ -1,3 +1,6 @@
+import json
+from mini_agent.runtime import checkpoint, emit, LoopDetector, Stopped
+from mini_agent.verifier import verify
 
 from mini_agent.llm import call_llm
 from mini_agent.tool_registry import ToolRegistry
@@ -14,15 +17,7 @@ from mini_agent.project_instructions import ProjectInstructions
 SYSTEM_PROMPT = """
 你是一个专业、严谨的 Code Agent。
 
-你拥有以下工具：
-
-1. list_files：查看项目目录。
-2. read_file：读取项目文件。
-3. write_file：创建或修改项目文件。
-4. search_files：搜索项目内容。
-5. run_command：执行允许的开发检查命令。
-6. get_file_diff：查看文件最近一次修改前后的差异。
-7. restore_file：将文件恢复到最近一次修改之前的状态。
+可用工具以当前请求 tools 列表为准。工具返回 JSON，检查 success 和 error 后再决定下一步。
 
 工作原则：
 
@@ -66,6 +61,8 @@ class Agent:
         task_storage: TaskStorage | None = None,
     ):
 
+        self.changes = set()
+        self.failures = set()
         # 1. 对话历史
         self.messages = [
             {
@@ -277,6 +274,9 @@ class Agent:
                 "allow_file_writes 必须是布尔值"
             )
 
+        detector = LoopDetector()
+        self.changes.clear()
+        self.failures.clear()
         original_history_length = len(self.messages)
 
         self.messages.append({
@@ -296,7 +296,7 @@ class Agent:
                     self._build_context_messages(
                         allow_file_writes
                     ),
-                    tools=self.tool_registry.get_definitions(),
+                    tools=self.tool_registry.get_definitions(allow_file_writes),
                 )
 
                 assistant_message = llm_result.get("message")
@@ -333,19 +333,31 @@ class Agent:
                                 "模型返回的工具调用缺少有效 ID"
                             )
 
-                        result = self.tool_registry.execute(
+                        result = self.tool_registry.execute_result(
                             tool_call,
                             allow_file_writes=allow_file_writes,
                         )
 
-                        print(
-                            "[Agent] 工具处理完成"
-                        )
+                        warning = detector.observe(tool_call, result)
+                        fn = tool_call.get("function")
+                        name = fn.get("name") if isinstance(fn, dict) else None
+                        if not isinstance(name, str):
+                            raise RuntimeError("模型返回的工具名称无效")
+                        if result.success:
+                            self.failures.discard(name)
+                            if name in {"write_file", "restore_file"}:
+                                args = fn["arguments"]
+                                if isinstance(args, str):
+                                    args = json.loads(args)
+                                self.changes.add(args["path"])
+                        elif name in {"write_file", "restore_file", "run_command"}:
+                            self.failures.add(name)
+                        checkpoint()
 
                         self.messages.append({
                             "role": "tool",
                             "tool_call_id": tool_call_id,
-                            "content": result,
+                            "content": result.for_model(warning),
                         })
 
                     continue
@@ -396,7 +408,7 @@ class Agent:
 
         for command in REPAIR_CHECK_COMMANDS:
 
-            result = self.tool_registry.execute(
+            result = self.tool_registry.execute_result(
                 {
                     "function": {
                         "name": "run_command",
@@ -408,15 +420,10 @@ class Agent:
                 allow_file_writes=False,
             )
 
-            passed = any(
-                line.strip() == "执行状态：成功"
-                for line in result.splitlines()
-            )
-
             checks.append({
                 "command": command,
-                "passed": passed,
-                "output": result,
+                "passed": result.success,
+                "output": result.content or result.error,
             })
 
         return checks
@@ -539,6 +546,8 @@ class Agent:
             allow_file_writes=True,
         )
 
+        if self.failures.intersection({"restore_file", "write_file"}):
+            return "文件操作未成功，停止自动修复。请检查权限或执行记录。"
         checks = self._run_repair_checks()
 
         repair_attempts = 0
@@ -566,9 +575,12 @@ class Agent:
                 f"{repair_response}"
             )
 
+            if self.failures.intersection({"restore_file", "write_file"}):
+                return "文件操作未成功，停止自动修复。请检查权限或执行记录。"
             checks = self._run_repair_checks()
 
         passed = self._all_checks_passed(checks)
+        emit("verify", "passed" if passed else "failed")
 
         lines = [
             f"自主代码修复结果：{'通过' if passed else '未通过'}",
@@ -743,6 +755,10 @@ class Agent:
 
             step_number = pending_step["number"]
 
+            checkpoint()
+            emit("step", "start", step=step_number)
+            self.changes.clear()
+            self.failures.clear()
             self.task_manager.start_step(step_number)
 
             state = self.task_manager.get_state()
@@ -784,6 +800,13 @@ class Agent:
                     allow_file_writes=allow_file_writes,
                 )
 
+                checkpoint()
+                verdict, note = verify(self.changes, self.failures, self._run_repair_checks)
+                checkpoint()
+                emit("verify", verdict, step=step_number)
+                self.task_manager.record_verification(step_number, verdict, note)
+                if verdict == "failed":
+                    raise RuntimeError(note)
                 self.task_manager.complete_step(
                     step_number,
                     step_result,
@@ -810,6 +833,8 @@ class Agent:
                     f"{error_message}"
                 )
 
+                if isinstance(exc, Stopped):
+                    raise
                 if replan_count >= max_replans:
                     break
 
@@ -829,6 +854,7 @@ class Agent:
                         max_results=6,
                     )
 
+                    emit("replan", "start")
                     new_plan = self.planner.replan_task(
                         user_request=failed_state.get(
                             "user_request",
@@ -852,6 +878,8 @@ class Agent:
                         f"{self.task_manager.get_state()['plan_version']}"
                     )
 
+                except Stopped:
+                    raise
                 except Exception as replan_exc:
 
                     self.task_manager.record_replan_failure(
@@ -920,6 +948,8 @@ class Agent:
                 f"{step['description']}"
             )
 
+            if step.get("verification"):
+                lines.append(f"   验证：{step['verification']['note']}")
             if step.get("error"):
                 lines.append(
                     f"   错误：{step['error']}"

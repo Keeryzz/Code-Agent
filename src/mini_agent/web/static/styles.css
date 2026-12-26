@@ -412,7 +412,7 @@ button {
 }
 
 .message-content {
-    max-width: min(80%, 700px);
+    max-width: min(100%, 700px);
     padding: 13px 15px;
     border: 1px solid var(--border);
     border-radius: 4px 12px 12px;
@@ -940,3 +940,61 @@ dialog footer {flex-wrap:wrap}
     .history-delete {display:block}
     dialog small {width:100%}
 }
+
+/* 本次运行计量，窄屏只在表格内部横向滚动。 */
+#activity {max-height:42dvh;overflow:auto;flex-shrink:0}
+#usage {margin-top:8px;font-variant-numeric:tabular-nums}
+#usage-summary {display:flex;gap:5px 18px;flex-wrap:wrap;line-height:1.6}
+#usage-summary span:last-child {color:#086548;font-weight:700}
+#cache-meter {margin:9px 0 4px;height:5px;border-radius:4px;background:#cde2d9;overflow:hidden}
+#cache-meter div {background:#08785e;height:100%}
+#coverage {font-size:11px;line-height:1.6;margin:6px 0;color:#416358}
+.usage-scroll {border:1px solid #d5e5dc;border-radius:8px;overflow:auto;max-height:15vh}
+#usage table {border-collapse:collapse;width:100%;background:#fff;text-align:right;white-space:nowrap}
+#usage th,#usage td {padding:6px 9px;border-bottom:1px solid #e5eee9}
+#usage th {position:sticky;top:0;background:#f6faf8}
+#usage :is(td,th):last-child {text-align:left;min-width:200px;white-space:normal}
+#usage:not([hidden]) + #events {max-height:10vh;margin-bottom:0}
+@media(max-width:760px) {
+    #usage-summary {gap:3px 12px;font-size:11px}
+    #activity {max-height:36dvh;padding-inline:14px}
+}
+
+.settings-row {justify-content:flex-start;flex-wrap:wrap;gap:8px 20px}
+.skill-picker {display:flex;align-items:center;gap:7px;font-size:12px}
+.skill-picker select {font:inherit;max-width:170px;border:1px solid #afd3c5;background:#eef8f2;color:#14533f;padding:6px 8px;border-radius:8px}
+#skill-description {font-size:12px;color:#396153;line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}
+#progress {overflow-wrap:anywhere}
+@media(max-width:520px){
+    .settings-row {gap:6px 10px}
+    .skill-picker select {max-width:128px}
+}
+
+#context-status {margin:8px 0;border-bottom:1px solid #d1e5db;padding:0 0 7px;font-variant-numeric:tabular-nums}
+#context-stats {line-height:1.7}
+.budget-line {display:flex;gap:12px;align-items:center;margin:5px 0}
+#budget-bar {flex:1;min-width:40px;height:9px;accent-color:#08785e}
+#budget-bar.high {accent-color:#b55e00}
+#budget-text,#compression-info {font-size:11px;color:#37594e}
+#compact {padding:6px 10px;background:white;border:1px solid #c4d9ce;color:#245548;border-radius:8px;font-size:12px}
+#compact:disabled {opacity:.55}
+#compact:hover {background:#e5f4ed}
+@media(max-width:520px){
+    #context-stats {font-size:11px}
+    .budget-line {flex-wrap:wrap;gap:4px}
+    #compact {font-size:11px;padding:4px 6px}
+}
+
+#eval-panel {width:min(990px,94vw);max-height:88dvh;font-size:13px}
+#eval-panel header,.eval-controls {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#eval-title {margin:0}
+#eval-panel p {line-height:1.75;color:#456056}
+#eval-run {background:#08785e;color:white}
+#eval-history {border:1px solid #ceded8;border-radius:8px;max-width:100%;padding:8px;background:white}
+#eval-panel details {margin:20px 0}
+#eval-panel summary {color:#08785e;cursor:pointer;margin-bottom:10px}
+.eval-scroll {overflow:auto;border-radius:10px;max-height:34vh}
+.eval-scroll table {border-collapse:collapse;width:100%;white-space:nowrap;font-variant-numeric:tabular-nums}
+.eval-scroll th,.eval-scroll td {text-align:right;border-bottom:1px solid #dce7e2;padding:10px}
+.eval-scroll th {position:sticky;top:0;background:#eff7f2}
+.eval-scroll :is(th,td):first-child {text-align:left}

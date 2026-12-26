@@ -167,6 +167,7 @@ class ConversationStorage:
         conversation_id: str,
         role: str,
         content: str,
+        *, groups: list | None = None,
     ) -> dict[str, Any]:
 
         if role not in {"user", "assistant"}:
@@ -185,6 +186,11 @@ class ConversationStorage:
             "timestamp": _now(),
         })
 
+        if groups and role == "assistant":
+            history = record.setdefault("tool_history", {})
+            if isinstance(history, dict):
+                history[str(len(record["messages"]) - 1)] = groups
+                record["tool_history"] = dict(list(history.items())[-15:])
         record["updated_at"] = _now()
 
         self.save(record)

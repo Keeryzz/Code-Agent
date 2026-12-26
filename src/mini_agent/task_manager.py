@@ -109,6 +109,7 @@ class TaskManager:
         self,
         plan: dict,
         user_request: str = "",
+        skill: str | None = None,
     ) -> dict:
         """创建任务、初始化所有步骤，并立即持久化。"""
 
@@ -122,6 +123,7 @@ class TaskManager:
             "task_id": uuid.uuid4().hex,
             "goal": goal,
             "user_request": user_request.strip(),
+            "skill": skill,
             "status": "planned",
             "plan_version": 1,
             "total_steps": len(steps),

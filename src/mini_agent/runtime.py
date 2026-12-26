@@ -10,6 +10,7 @@ from time import monotonic
 from uuid import uuid4
 
 from mini_agent.config import PROJECT_ROOT
+from mini_agent.usage import Meter
 
 
 class Stopped(RuntimeError):
@@ -26,12 +27,22 @@ class Run:
     id: str = field(default_factory=lambda: uuid4().hex)
     started: float = field(default_factory=monotonic)
 
-    def emit(self, event, status, *, duration=0, step=None):
+    skill: str = "auto"
+    active_skill: str | None = None
+    meter: Meter = field(default_factory=Meter, repr=False)
+
+    def emit(self, event, status, *, duration=0, step=None, metrics=None, context=None):
         # event/status 只能使用程序定义的标签。禁止写入参数、路径和模型内容。
         row = dict(event=event, status=status, mode=self.mode, step=step,
                    time=datetime.now(timezone.utc).isoformat(),
                    elapsed_ms=round((monotonic()-self.started)*1000),
                    duration_ms=round(duration*1000))
+        if self.active_skill:
+            row["skill"] = self.active_skill
+        if context:
+            row["context"] = context
+        if metrics:
+            row["metrics"] = metrics
         if self.notify:
             self.notify(row)
         try:
@@ -79,13 +90,14 @@ def timed(event):
     checkpoint()
     start = monotonic()
     emit(event, "start")
+    metrics = {}
     try:
-        yield
+        yield metrics
     except Exception:
         emit(event, "error", duration=monotonic()-start)
         raise
     else:
-        emit(event, "ok", duration=monotonic()-start)
+        emit(event, "ok", duration=monotonic()-start, metrics=metrics)
     checkpoint()
 
 

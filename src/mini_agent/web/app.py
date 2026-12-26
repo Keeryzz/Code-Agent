@@ -45,6 +45,18 @@ def create_app(service: AgentService | None = None) -> FastAPI:
     )
     application.state.agent_service = service or AgentService()
     install_jobs(application)
+
+    @application.get("/api/evaluations")
+    def list_reports():
+        from mini_agent.evaluation import recent
+        return {"reports": recent()}
+
+    @application.post("/api/evaluations/preview")
+    def preview():
+        # 此入口只允许离线预演，实测由用户显式执行 CLI 命令。
+        from mini_agent.evaluation import evaluate
+        return evaluate()
+
     application.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @application.get("/", include_in_schema=False)
@@ -93,6 +105,13 @@ def create_app(service: AgentService | None = None) -> FastAPI:
             if record.get("trace_id"):
                 record = dict(record, trace=read_trace(record["trace_id"]))
             return {"conversation": record}
+        except Exception as exc:
+            _raise_api_error(exc)
+
+    @application.post("/api/conversations/{conversation_id}/compact")
+    def compact(conversation_id: str):
+        try:
+            return application.state.agent_service.compact_conversation(conversation_id)
         except Exception as exc:
             _raise_api_error(exc)
 

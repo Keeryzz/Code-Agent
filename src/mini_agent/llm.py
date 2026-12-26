@@ -1,5 +1,4 @@
 import os
-from mini_agent.runtime import timed, checkpoint
 import time
 from typing import Any
 
@@ -7,6 +6,10 @@ import httpx
 from dotenv import load_dotenv
 
 from mini_agent.context_debug import debug_context
+from mini_agent.runtime import timed, checkpoint, current
+from mini_agent.usage import Meter
+from mini_agent.context_manager import Budget, BudgetExceeded, estimate
+from mini_agent.message_validator import validate_messages
 
 
 # 读取项目根目录下的 .env 配置
@@ -26,8 +29,16 @@ RETRY_DELAY_SECONDS = 1.0
 
 
 def call_llm(messages, tools=None):
-    with timed("llm"):
-        return _call_llm(messages, tools)
+    validate_messages(messages)
+    budget = Budget.configured()
+    if not tools and estimate(messages) > budget.window - budget.reserve:
+        raise BudgetExceeded("规划输入超出预算，请缩短任务描述或提高上下文预算")
+    with timed("llm") as metrics:
+        result = _call_llm(messages, tools)
+        run = current.get()
+        meter = run.meter if run else Meter()
+        metrics.update(meter.record(messages, tools, result.get("usage")))
+        return result
 
 
 def _call_llm(
@@ -63,6 +74,7 @@ def _call_llm(
         "model": MODEL,
         "messages": messages,
         "stream": False,
+        "max_tokens": Budget.configured().reserve,
         "thinking": {"type": "disabled"},
     }
 
@@ -131,4 +143,5 @@ def _call_llm(
     return {
         "message": message,
         "finish_reason": choice.get("finish_reason"),
+        "usage": data.get("usage") or {},
     }

@@ -4,7 +4,10 @@ from datetime import datetime, timezone
 from threading import RLock
 from typing import Any
 
+from collections import OrderedDict
 from mini_agent.runtime import current
+from mini_agent.context_manager import compact_history, estimate
+from mini_agent.web.tool_history import remember, restore
 from mini_agent.config import AppConfig, load_config, require_api_key
 from mini_agent.conversation_storage import ConversationStorage, generate_title
 from mini_agent.task_storage import TaskStorage
@@ -23,6 +26,7 @@ class AgentService:
         self._storage: TaskStorage | None = None
         self._conversation_storage: ConversationStorage | None = None
         self._lock = RLock()
+        self._prefixes = OrderedDict()
 
     def _ensure_runtime(self) -> None:
         """延迟初始化配置、两类存储和 Agent。"""
@@ -54,6 +58,19 @@ class AgentService:
             self._require_model_access()
             return self._agent.chat(message, allow_file_writes=allow_file_writes)
 
+    def compact_conversation(self, conversation_id):
+        with self._lock:
+            _, storage = self._require_storage()
+            record = storage.load(conversation_id)
+            messages = restore(record, len(record["messages"]) + 1)
+            reduced, count = compact_history(messages)
+            if count and count > record.get("compact_count", 0):
+                record["compact_count"] = count
+                storage.save(record)
+            else:
+                count = 0
+            return dict(turns=count, before=estimate(messages), after=estimate(reduced))
+
     def chat_conversation(
         self,
         message: str,
@@ -72,14 +89,16 @@ class AgentService:
             else:
                 record = conversation_storage.load(conversation_id)
 
-            # 只把之前已完成的 user/assistant 消息交给 Agent；本轮 user
-            # 消息先持久化，但不能提前放进上下文，否则 Agent.chat 会重复追加。
-            previous_messages = [
-                {"role": item["role"], "content": item["content"]}
-                for item in record.get("messages", [])
-                if item.get("role") in {"user", "assistant"}
-                and isinstance(item.get("content"), str)
-            ]
+            # 只跨轮复用同一会话的摘要，统计总数仍以本次运行为界。
+            run = current.get()
+            if run:
+                run.meter.previous = self._prefixes.get(conversation_id)
+
+            previous_messages = restore(record, len(record["messages"]) + 1)
+            prior_count = getattr(self._agent, "compact_count", 0)
+            if hasattr(self._agent, "compact_count"):
+                self._agent.web_history = True
+                self._agent.compact_count = record.get("compact_count", 0)
             conversation_storage.append_message(
                 conversation_id, "user", message
             )
@@ -110,16 +129,28 @@ class AgentService:
                 # 用户消息已保存，失败时不伪造 assistant 回复。
                 raise
             else:
+                groups = remember(self._agent.messages) if can_isolate and not repair else []
                 conversation_storage.append_message(
-                    conversation_id, "assistant", response
+                    conversation_id, "assistant", response, groups=groups
                 )
             finally:
+                compact_count = getattr(self._agent, "compact_count", 0)
+                if hasattr(self._agent, "compact_count"):
+                    self._agent.web_history = False
+                    self._agent.compact_count = prior_count
                 if can_isolate:
                     self._agent.messages = [system_message] if system_message else []
 
             saved = conversation_storage.load(conversation_id)
+            if compact_count and not repair:
+                saved["compact_count"] = compact_count
             if run := current.get():
+                self._prefixes[conversation_id] = run.meter.previous
+                self._prefixes.move_to_end(conversation_id)
+                if len(self._prefixes) > 64:
+                    self._prefixes.popitem(last=False)
                 saved["trace_id"] = run.id
+            if run or compact_count:
                 conversation_storage.save(saved)
             return {
                 "conversation_id": conversation_id,
@@ -258,7 +289,9 @@ class AgentService:
         with self._lock:
             task_storage, conversation_storage = self._require_storage()
             if conversation_id.startswith("chat-"):
-                return conversation_storage.load(conversation_id)
+                record = conversation_storage.load(conversation_id)
+                record.pop("tool_history", None)
+                return record
 
             task = task_storage.load(conversation_id)
             user_request = task.get("user_request") or task.get("goal") or "Coding Task"
@@ -286,5 +319,6 @@ class AgentService:
             task_storage, conversation_storage = self._require_storage()
             if conversation_id.startswith("chat-"):
                 conversation_storage.delete(conversation_id)
+                self._prefixes.pop(conversation_id, None)
             else:
                 task_storage.delete(conversation_id)

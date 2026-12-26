@@ -217,6 +217,8 @@ function setBusy(busy, hint = "") {
     document.querySelector(".sidebar").inert = busy;
     elements.allowWrites.disabled = elements.maxReplans.disabled = busy;
     document.body.classList.remove("drawer");
+    el("skill-select").disabled = busy;
+    el("compact").disabled = busy;
     elements.send.disabled = busy;
     elements.input.disabled = busy;
     elements.send.textContent = busy ? "执行中…" : "发送 ↑";
@@ -291,8 +293,32 @@ function formatTime(value) {
     });
 }
 
+function selectSkill(name) {
+    const selector = el("skill-select");
+    selector.value = name;
+    const note = el("skill-description");
+    note.textContent = selector.selectedOptions[0]?.dataset.description || "";
+    note.hidden = !note.textContent;
+}
+
+async function loadSkills() {
+    const selector = el("skill-select");
+    try {
+        const {skills} = await apiRequest("/skills");
+        for (const skill of skills) {
+            const option = new Option(skill.name, skill.name);
+            option.dataset.description = skill.description;
+            selector.add(option);
+        }
+        selector.onchange = () => selectSkill(selector.value);
+    } catch {
+        showToast("未能加载技能列表，仍可使用自动匹配或关闭技能");
+    }
+}
+
 function getRequestSettings() {
     return {
+        skill: el("skill-select").value,
         allow_file_writes: elements.allowWrites.checked,
         max_replans: Number(elements.maxReplans.value),
     };
@@ -607,7 +633,81 @@ function selectMode(mode) {
     elements.input.focus();
 }
 
+function prefixLabel(prefix) {
+    if (prefix.kind === "first") return "首次记录 · " + prefix.count + " 条消息";
+    const change = {
+        append: "追加 " + (prefix.count - prefix.previous) + " 条",
+        changed: "从消息 [" + prefix.shared + "] 变化",
+        shorter: "缩短 " + (prefix.previous - prefix.count) + " 条",
+        same: "消息相同"
+    };
+    const parts = [change[prefix.kind], "共同前缀 " + prefix.shared + "/" + prefix.previous];
+    if (prefix.system) parts.push("系统消息变化");
+    if (prefix.instructions) parts.push("项目指令变化");
+    if (prefix.tools) parts.push("工具定义变化");
+    return parts.join(" · ");
+}
+
+function renderUsage(events) {
+    const calls = events.filter(e => e.event === "llm" && e.metrics).map(e => e.metrics);
+    el("usage").hidden = calls.length === 0;
+    if (!calls.length) return;
+    const {sums, rate, coverage} = calls.at(-1).summary;
+    const number = value => Number.isFinite(value) ? value.toLocaleString("zh-CN") : "—";
+    const percent = ratio => Number.isFinite(ratio) ? (ratio * 100).toFixed(1) + "%" : "—";
+    const field = key => number(sums[key]) + (coverage[key] && coverage[key] < calls.length ? "*" : "");
+    const ratio = coverage.hit ? percent(rate) : "未上报";
+    const parts = ["本次 " + calls.length + " 次模型响应", "输入 " + field("input"),
+        "输出 " + field("output"), "合计 " + field("total") + " Token", "缓存命中率 " + ratio];
+    el("usage-summary").replaceChildren(...parts.map(text => {
+        const span = document.createElement("span");
+        span.textContent = text;
+        return span;
+    }));
+    el("usage-detail").hidden = !traceOpen;
+    el("cache-meter").hidden = rate == null;
+    el("cache-meter").firstElementChild.style.width = (rate || 0) * 100 + "%";
+    el("coverage").textContent = "缓存命中 " + field("hit") + " · 未命中 " + field("miss")
+        + " · 缓存数据覆盖 " + (coverage.hit || 0) + "/" + calls.length
+        + " 次。— 表示无数据或分母为零，* 表示部分统计。前缀按整条消息比较，编号从 0 开始。";
+    el("usage-rows").replaceChildren(...calls.map(({usage, prefix}, i) => {
+        const tr = document.createElement("tr");
+        const measured = usage.hit + usage.miss;
+        const cells = [i + 1, number(usage.input), number(usage.output), number(usage.total),
+            number(usage.hit), number(usage.miss), percent(measured ? usage.hit / measured : null),
+            prefixLabel(prefix)];
+        for (const value of cells) tr.insertCell().textContent = value;
+        return tr;
+    }));
+    const scroll = el("usage-rows").closest(".usage-scroll");
+    scroll.scrollTop = scroll.scrollHeight;
+}
+
+function contextBar(events) {
+    const latest = [...events].reverse().find(e => e.context)?.context;
+    el("context-status").hidden = !latest;
+    if (!latest) return;
+    const data = latest;
+    const pct = 100 * data.used / data.window;
+    const tools = ["list_files","search_files","read_file","write_file","get_file_diff","restore_file","run_command"];
+    const ended = events.filter(e => tools.includes(e.event) && ["ok","error"].includes(e.status));
+    const error = [...events].reverse().find(e => e.status === "error" || e.status === "failed");
+    const items = [data.step ? "步骤 " + data.step + "/" + data.steps : null,
+        "轮次 " + data.round + "/" + data.limit, "工具 " + ended.length + " 次",
+        "本轮已改 " + data.changed + " 个文件", data.writes ? "写入需审批" : "只读",
+        error ? "最近失败 " + error.event : null];
+    el("context-stats").textContent = items.filter(Boolean).join("　·　");
+    el("budget-bar").value = pct;
+    el("budget-bar").classList.toggle("high", pct >= 80);
+    el("budget-text").textContent = "估算 " + data.used.toLocaleString() + " / " +
+        data.window.toLocaleString() + " Token · " + pct.toFixed(1) + "%";
+    el("compression-info").textContent = "输出预留 " + data.reserve.toLocaleString() +
+        (data.saved ? " · 整理 " + data.folded + " 轮 · 约节省 " + data.saved.toLocaleString() + " Token" : "");
+}
+
 function clearActivity() {
+    el("context-status").hidden = true;
+    el("usage").hidden = true;
     el("activity").classList.add("hidden");
     el("events").replaceChildren();
     el("events").classList.add("hidden");
@@ -617,22 +717,27 @@ function clearActivity() {
 }
 
 function displayJob(job) {
-    const label = {start:"开始", end:"结束", ok:"成功", error:"失败", warning:"重复调用",
+    const label = {ready:"已构建", selected:"已加载", start:"开始", end:"结束", ok:"成功", error:"失败", warning:"重复调用",
         passed:"检查通过", failed:"检查失败", unverified:"待人工确认", waiting:"等待审批",
         approved:"已批准", denied:"已拒绝", stopped:"已停止"};
-    const names = {run:"运行", llm:"模型调用", step:"步骤", verify:"验证",
+    const names = {context:"上下文", skill:"技能", run:"运行", llm:"模型调用", step:"步骤", verify:"验证",
         approval:"文件审批", loop:"循环检测", replan:"重新规划"};
     const events = job.events;
     const last = events.at(-1);
+    const active = events.find(row => row.skill)?.skill;
     const activity = row => (names[row.event] || row.event) +
+        (row.event === "skill" ? " " + row.skill : "") +
         (row.step ? " " + row.step : "") + " · " + (label[row.status] || row.status);
     el("activity").classList.remove("hidden");
     el("stop").hidden = job.status !== "running";
     const status = {done:"执行结束", stopped:"已停止", error:"执行失败"};
-    el("progress").textContent = modes[job.mode][0] + "　" +
+    el("progress").textContent = modes[job.mode][0] +
+        (active ? " · " + active : "") + "　" +
         (status[job.status] || (last ? activity(last) : "连接中")) +
         "　·　" + (Number(last?.elapsed_ms || 0)/1000).toFixed(1) + " s";
     if (el("events").dataset.version !== job.id + events.length) {
+        contextBar(events);
+        renderUsage(events);
         el("events").dataset.version = job.id + events.length;
         el("events").replaceChildren(...events.map(row => {
             const li = document.createElement("li");
@@ -730,10 +835,31 @@ async function resumeCurrentTask() {
     }
 }
 
+async function compactCurrent() {
+    if (state.busy) return;
+    if (!state.currentConversationId || state.currentConversationType !== "chat") {
+        showToast("请打开一条已有的普通对话进行压缩。");
+        return;
+    }
+    setBusy(true, "正在整理本地上下文…");
+    try {
+        const result = await apiRequest("/conversations/" + encodeURIComponent(state.currentConversationId)
+            + "/compact", {method:"POST"});
+        showToast(result.turns ? "已整理 " + result.turns + " 轮，历史约 " + result.before +
+            " → " + result.after + " Token，下次发送生效。" : "历史较短或已整理，暂无可压缩内容。");
+    } catch (error) { showToast(error.message); }
+    finally { setBusy(false); }
+}
+el("compact").onclick = compactCurrent;
+
 function handleSubmit(event) {
     event.preventDefault();
     const message = elements.input.value.trim();
     if (!message || state.busy) return;
+    if (message === "/compact") {
+        elements.input.value = "";
+        return compactCurrent();
+    }
     if (state.mode === "repair" && !elements.allowWrites.checked) {
         showToast("修复模式请先开启逐次审批文件修改");
         return;
@@ -758,6 +884,7 @@ el("stop").onclick = async () => {
 };
 el("trace-toggle").onclick = () => {
     traceOpen = !traceOpen;
+    el("usage-detail").hidden = !traceOpen;
     el("events").classList.toggle("hidden", !traceOpen);
     el("trace-toggle").setAttribute("aria-expanded", String(traceOpen));
     if (!el("events").children.length) {
@@ -813,6 +940,7 @@ function startNewConversation() {
     elements.allowWrites.checked = false;
     document.body.classList.remove("drawer");
     clearActivity();
+    selectSkill("auto");
     setMode("chat");
     showPanel("welcome");
 
@@ -854,7 +982,7 @@ elements.historyList.addEventListener("click", (event) => {
 async function initialize() {
     setMode("chat");
 
-    await checkHealth();
+    await Promise.all([checkHealth(), loadSkills()]);
 
     const active = sessionStorage.getItem(runKey);
     if (active) await execute("", "chat", active);
@@ -862,3 +990,64 @@ async function initialize() {
 }
 
 initialize();
+function evaluationTable(id, headings, rows) {
+    const table = document.createElement("table");
+    const header = table.createTHead().insertRow();
+    for (const name of headings) {
+        const th = document.createElement("th");
+        th.textContent = name;
+        header.append(th);
+    }
+    const body = table.createTBody();
+    for (const data of rows) {
+        const row = body.insertRow();
+        for (const value of data) row.insertCell().textContent = value ?? "—";
+    }
+    el(id).replaceChildren(table);
+}
+
+function showEvaluation(report) {
+    if (!report) {
+        el("eval-note").textContent = "还没有记录，可先运行一次离线预演。";
+        el("eval-summary").replaceChildren();
+        el("eval-details").replaceChildren();
+        return;
+    }
+    const rows = report.summary;
+    el("eval-note").textContent = (report.live ? "实测 · " + report.model : "离线 · 无模型评分")
+        + " · 题库 " + (report.suite_id || "—") + " · 每组 " + rows[0].count + " 题次 · 窗口 " + report.budget.window
+        + " · 预留 " + report.budget.reserve + " · 各列为组内合计，缺失数据显示为 —";
+    evaluationTable("eval-summary",
+        ["配置", "通过", "估算输入", "实际输入", "输出", "缓存命中率", "工具", "耗时(s)", "异常"],
+        rows.map(r => [r.variant + " · " + r.title, r.passed == null ? null : r.passed + "/" + r.count,
+            r.estimated, r.input, r.output, r.rate == null ? null : (100*r.rate).toFixed(1)+"%",
+            r.tools, r.ms == null ? null : (r.ms/1000).toFixed(2), r.errors]));
+    evaluationTable("eval-details",
+        ["轮次", "题目", "组别", "技能", "结果", "估算输入", "调用", "工具", "压缩节省", "提示词版本"],
+        report.rows.map(r => [r.cycle, r.case, r.variant, r.skill, r.outcome, r.estimated, r.calls, r.tools, r.saved, r.prompt_id]));
+}
+
+async function loadEvaluations(preview=false) {
+    const select = el("eval-history");
+    el("eval-run").disabled = select.disabled = true;
+    el("eval-note").textContent = preview ? "正在预演…" : "读取报告…";
+    try {
+        if (preview) await apiRequest("/evaluations/preview", {method:"POST"});
+        const {reports} = await apiRequest("/evaluations");
+        select.replaceChildren(...reports.map((report,i) => new Option(
+            (report.live ? "实测" : "预演") + " · " + new Date(report.time).toLocaleString(), i)));
+        select.onchange = () => showEvaluation(reports[select.value]);
+        showEvaluation(reports[0]);
+    } catch (error) {
+        el("eval-note").textContent = error.message;
+    } finally {
+        el("eval-run").disabled = select.disabled = false;
+    }
+}
+el("eval-run").onclick = () => loadEvaluations(true);
+el("eval-close").onclick = () => el("eval-panel").close();
+el("eval-open").onclick = () => {
+    document.body.classList.remove("drawer");
+    el("eval-panel").showModal();
+    loadEvaluations();
+};

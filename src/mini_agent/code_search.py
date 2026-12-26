@@ -170,6 +170,7 @@ class CodeSearch:
         path: str | None = None,
         max_results: int = 20,
         context_lines: int = 2,
+        *, automatic_context: bool = False,
     ) -> list[dict[str, Any]]:
         """
         根据关键词搜索文本文件。
@@ -211,6 +212,12 @@ class CodeSearch:
         results = []
 
         for file_path in self._iter_files(scope):
+            # 未选中的技能和模板不能因普通关键词命中而进入模型输入。
+            if automatic_context and (
+                file_path.name == "SKILL.md"
+                or file_path.is_relative_to(self.root / "src/mini_agent/prompts")
+            ):
+                continue
 
             try:
 

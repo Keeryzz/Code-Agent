@@ -6,11 +6,14 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
+from mini_agent.skill_registry import discover
+from mini_agent.context_manager import BudgetExceeded
 from mini_agent.runtime import Run, Stopped, checkpoint, route, running
 from mini_agent.web.schemas import ChatRequest
 
 
 class Start(ChatRequest):
+    skill: str = Field(default="auto", min_length=1, max_length=64)
     mode: Literal["auto", "chat", "repair", "task", "resume"] = "auto"
     max_replans: int = Field(default=2, ge=0, le=2)
 
@@ -39,7 +42,10 @@ class Job:
             raise HTTPException(400, "修复模式需要开启逐次审批")
         if mode == "resume" and not request.conversation_id:
             raise HTTPException(400, "请选择要恢复的任务")
+        if request.skill not in {"auto", "off"} and request.skill not in discover():
+            raise HTTPException(400, "技能不存在，请刷新技能列表")
         self.run = Run(mode, self.approve, self.record, self.stop.is_set)
+        self.run.skill = request.skill
 
     def record(self, row):
         with self.lock:
@@ -85,6 +91,8 @@ class Job:
         with service._lock:
             service._require_model_access()
             agent = service._agent
+            if hasattr(agent, "compact_count"):
+                agent.compact_count = 0
             if hasattr(agent, "messages"):
                 agent.messages = agent.messages[:1]
             try:
@@ -107,6 +115,8 @@ class Job:
         try:
             with running(self.run):
                 result = self.execute(service)
+        except BudgetExceeded as exc:
+            status, error = "error", str(exc)
         except Stopped as exc:
             status, error = "stopped", str(exc)
         except Exception as exc:
@@ -131,6 +141,11 @@ def install_jobs(app):
             if key not in jobs:
                 raise HTTPException(404, "运行已过期，请查看历史记录")
             return jobs[key]
+
+    @app.get("/api/skills")
+    def skills():
+        return {"skills": [dict(name=item.name, description=item.description)
+                           for item in discover().values()]}
 
     @app.post("/api/jobs", status_code=202)
     def start(request: Start):

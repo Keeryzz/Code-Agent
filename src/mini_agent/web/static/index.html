@@ -58,6 +58,7 @@
                 </div>
             </div>
 
+            <button id="eval-open" class="nav-button" type="button"><span>▥</span> 提示词评测</button>
             <div class="sidebar-footer">
                 <div class="connection-indicator">
                     <span id="connection-dot" class="status-dot"></span>
@@ -79,6 +80,27 @@
 
             <section id="activity" class="hidden">
                 <div><b id="progress" role="status"></b><button id="stop">停止</button></div>
+                <section id="context-status" hidden aria-label="Agent 状态栏">
+                    <div id="context-stats"></div>
+                    <div class="budget-line">
+                        <progress id="budget-bar" max="100" value="0" aria-label="估算上下文占用"></progress>
+                        <span id="budget-text"></span>
+                    </div>
+                    <div id="compression-info"></div>
+                </section>
+                <section id="usage" aria-label="本次运行模型用量" hidden>
+                    <div id="usage-summary"></div>
+                    <div id="usage-detail" hidden>
+                        <div id="cache-meter"><div></div></div>
+                        <div id="coverage"></div>
+                        <div class="usage-scroll">
+                            <table>
+                                <thead><tr><th>调用</th><th>输入</th><th>输出</th><th>合计</th><th>命中</th><th>未命中</th><th>命中率</th><th>本地消息前缀</th></tr></thead>
+                                <tbody id="usage-rows"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
                 <ol id="events" class="hidden"></ol>
             </section>
             <section class="workspace">
@@ -98,10 +120,17 @@
 
             <section class="composer-section">
                 <div class="settings-row">
+                    <label class="skill-picker" for="skill-select">技能
+                        <select id="skill-select" aria-describedby="skill-description">
+                            <option value="auto">自动匹配</option>
+                            <option value="off">关闭</option>
+                        </select>
+                    </label>
                     <label class="write-setting" for="allow-file-writes">
                         <input type="checkbox" id="allow-file-writes">
                         <span>逐次审批文件修改</span>
                     </label>
+                    <button type="button" id="compact" title="整理当前对话，保留原始记录。也可输入 /compact">压缩上下文</button>
                     <label class="replan-setting" for="max-replans">
                         最大重规划次数
                         <select id="max-replans">
@@ -111,6 +140,7 @@
                         </select>
                     </label>
                 </div>
+                <div id="skill-description" hidden aria-live="polite"></div>
                 <form id="composer-form" class="composer">
                     <textarea id="message-input" aria-label="消息" rows="2" maxlength="20000"
                               placeholder="输入问题，与 Code Agent 进行对话……" required></textarea>
@@ -123,6 +153,17 @@
             </section>
         </main>
     </div>
+    <dialog id="eval-panel" aria-labelledby="eval-title">
+        <header><h2 id="eval-title">提示词评测</h2><button id="eval-close">关闭</button></header>
+        <p>同一组只读编程题，分别使用基础提示词、结构化提示词、结构化提示词加自动技能。</p>
+        <div class="eval-controls"><select aria-label="最近评测报告" id="eval-history"></select>
+            <button id="eval-run">运行离线预演</button></div>
+        <p id="eval-note" role="status"></p>
+        <div class="eval-scroll" id="eval-summary"></div>
+        <details><summary>每道题的结果</summary><div class="eval-scroll" id="eval-details"></div></details>
+        <p>预演使用固定的工具交互，只比较估算开销。实测请在 WSL 项目目录执行
+            <code>.venv/bin/code-agent eval --live</code>，会调用模型并可能产生费用。完成后重新打开这里查看。</p>
+    </dialog>
     <dialog id="approval" aria-labelledby="approval-title">
         <h2 id="approval-title">确认文件修改</h2>
         <p id="target"></p><pre id="diff"></pre>

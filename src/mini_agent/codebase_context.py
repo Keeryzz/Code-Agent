@@ -128,6 +128,7 @@ class CodebaseContext:
                 short_query,
                 max_results=max_results,
                 context_lines=2,
+                automatic_context=True,
             )
 
         # 2. 分别搜索每个关键词
@@ -139,6 +140,7 @@ class CodebaseContext:
                 term,
                 max_results=max_results,
                 context_lines=2,
+                automatic_context=True,
             )
 
             # 3. 合并不同关键词命中的结果

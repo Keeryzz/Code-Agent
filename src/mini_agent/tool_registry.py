@@ -38,7 +38,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "list_files",
-                    "description": "查看项目目录中的文件和文件夹。",
+                    "description": "列出指定目录的直接子项，路径相对项目根目录，默认当前项目。",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -54,7 +54,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "read_file",
-                    "description": "读取项目中的 UTF-8 文本文件。",
+                    "description": "读取项目内相对路径的 UTF-8 文本。长文件会截断，不能据此覆盖整份文件。",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -93,7 +93,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "search_files",
-                    "description": "在项目文本文件中搜索关键词。",
+                    "description": "按字面关键词定位文件与行号。修改前仍要读取目标文件。",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -110,7 +110,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "run_command",
-                    "description": "运行白名单中的开发检查命令。",
+                    "description": "仅运行枚举中的检查命令，按退出码判断是否通过，禁止拼接其他命令。",
                     "parameters": {
                         "type": "object",
                         "properties": {

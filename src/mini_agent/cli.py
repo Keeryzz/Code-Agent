@@ -1,6 +1,7 @@
 """Command-line interface for the Code Agent."""
 
 from mini_agent.runtime import Run, running, route
+from mini_agent.skill_registry import discover
 import argparse
 import json
 import sys
@@ -78,6 +79,13 @@ def _build_parser() -> argparse.ArgumentParser:
     auto = subparsers.add_parser("auto", help="自动选择对话、规划或修复")
     auto.add_argument("task")
     auto.add_argument("--allow-file-writes", action="store_true")
+    subparsers.add_parser("skills", help="列出可用技能及说明")
+    for command in (chat_parser, run_parser, repair_parser, resume_parser, auto):
+        command.add_argument("--skill", default="auto", metavar="NAME",
+                             help="auto 自动选择，off 关闭，或指定技能名称")
+    experiment = subparsers.add_parser("eval", help="运行 A/B/C 提示词对照评测")
+    experiment.add_argument("--live", action="store_true", help="真实调用模型，可能产生费用")
+    experiment.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
     return parser
 
 
@@ -119,10 +127,30 @@ def approve(change):
 
 
 def _run_command(args):
+    if args.command == "eval":
+        load_config()
+        from mini_agent.evaluation import evaluate, REPORTS
+        print("真实评测（可能产生费用）" if args.live else "离线预演 · 无模型评分")
+        result = evaluate(args.live, args.repeat)
+        for row in result["summary"]:
+            display = {k: "—" if v is None else v for k,v in row.items()}
+            score = f"{row['passed']}/{row['count']}" if args.live else "—"
+            rate = f"{row['rate']:.1%}" if row["rate"] is not None else "—"
+            print(f"{row['variant']} {row['title']}  通过 {score}  估算输入 {row['estimated']}  "
+                  f"实际输入/输出 {display['input']}/{display['output']}  缓存 {rate}  "
+                  f"工具 {row['tools']}  耗时(ms) {display['ms']}  异常 {row['errors']}")
+        print("报告", REPORTS / (result["id"] + ".json"))
+        return int(any(r["errors"] for r in result["summary"]))
+    if args.command == "skills":
+        for skill in discover().values():
+            print(f"{skill.name:16} {skill.description}")
+        return 0
     if args.command in {"tasks", "analyze"}:
         return _dispatch(args)
     mode = route(args.task, args.allow_file_writes) if args.command == "auto" else args.command
-    with running(Run(mode, approve=approve)) as run:
+    if args.skill not in {"auto", "off"} and args.skill not in discover():
+        raise ValueError("技能不存在，运行 code-agent skills 查看可用名称")
+    with running(Run(mode, approve=approve, skill=args.skill)) as run:
         print(f"[{mode}] 轨迹 {run.id}", file=sys.stderr)
         return _dispatch(args, mode)
 
@@ -168,6 +196,10 @@ def _dispatch(args, mode=None):
             if user_input.lower() in {"exit", "quit"}:
                 print("已退出对话。")
                 return 0
+            if user_input == "/compact":
+                count = agent.compact()
+                print(f"已整理 {count} 轮历史，下一轮生效。" if count else "暂时无需压缩。")
+                continue
             if not user_input:
                 continue
             try:

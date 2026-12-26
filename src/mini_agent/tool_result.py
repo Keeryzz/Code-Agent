@@ -13,8 +13,10 @@ class ToolResult:
     def failure(cls, message):
         return cls(False, error=message)
 
-    def for_model(self, warning=""):
+    def for_model(self, warning="", progress=None):
         data = asdict(self)
+        if progress:
+            data["agent_status"] = progress
         if warning:
             data["warning"] = warning
         return json.dumps(data, ensure_ascii=False)
